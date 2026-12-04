@@ -2,6 +2,7 @@
 /.idea/
 /.vscode/
 
+/asserts
 docs/private/
 
 AGENTS.md
