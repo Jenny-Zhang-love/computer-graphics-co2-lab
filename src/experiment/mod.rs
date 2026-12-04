@@ -1,6 +1,8 @@
 mod config;
+mod state;
 
 pub use config::ExperimentConfig;
+pub use state::{ConfigError, Experiment};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EquipmentId {
