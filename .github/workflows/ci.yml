@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main, codex/develop]
+  pull_request:
+    branches: [main, codex/develop]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build and test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install stable Rust and rustfmt
+        run: rustup toolchain install stable --profile minimal --component rustfmt
+      - name: Check formatting
+        run: cargo +stable fmt --check
+      - name: Build
+        run: cargo +stable build --locked --no-default-features
+      - name: Test
+        run: cargo +stable test --locked --no-default-features
