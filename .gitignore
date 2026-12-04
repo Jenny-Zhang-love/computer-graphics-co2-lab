@@ -1,4 +1,7 @@
 /target/
 /.idea/
 /.vscode/
+
+docs/private/
+
 AGENTS.md
