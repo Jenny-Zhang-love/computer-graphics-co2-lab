@@ -7,3 +7,7 @@ publish = false
 [features]
 default = []
 cuda = []
+
+[dependencies]
+glfw = { version = "0.63", default-features = false, features = ["src-build", "x11"] }
+glow = "0.18"
