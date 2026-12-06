@@ -14,7 +14,6 @@ use super::picking::{Collider, SceneCollider};
 const GROUND_COLOR: [f32; 4] = [0.30, 0.33, 0.37, 1.0];
 const BOTTLE_GLASS_COLOR: [f32; 4] = [0.46, 0.28, 0.10, 1.0];
 const BOTTLE_CAP_COLOR: [f32; 4] = [0.45, 0.35, 0.24, 1.0];
-const BOTTLE_LABEL_COLOR: [f32; 4] = [0.86, 0.82, 0.70, 1.0];
 const FLASK_GLASS_COLOR: [f32; 4] = [0.60, 0.72, 0.76, 0.22];
 const FUNNEL_GLASS_COLOR: [f32; 4] = [0.70, 0.78, 0.82, 0.32];
 const STOPPER_COLOR: [f32; 4] = [0.10, 0.10, 0.11, 1.0];
@@ -336,7 +335,6 @@ pub(crate) fn build_bubble_mesh() -> MeshData {
 fn add_bottle(objects: &mut Vec<SceneObjectData>, config: &ExperimentConfig) {
     let base = to_vec3(config.reagent_bottle_base_mm);
     let height = config.reagent_bottle_height_mm;
-    let radius = config.reagent_bottle_diameter_mm * 0.5;
     let profile = bottle_profile(config);
     let mut body = MeshData::default();
     add_lathe(
@@ -364,29 +362,6 @@ fn add_bottle(objects: &mut Vec<SceneObjectData>, config: &ExperimentConfig) {
         layer: Layer::Opaque,
         center: Vec3::new(base.x, base.y + height * 0.965, base.z),
         transform: ObjectTransform::BottleCap,
-    });
-
-    let label_profile = [
-        (radius * 1.01, base.y + height * 0.30),
-        (radius * 1.01, base.y + height * 0.52),
-    ];
-    let mut label = MeshData::default();
-    add_lathe(
-        &mut label,
-        base.x,
-        base.z,
-        &label_profile,
-        CYLINDER_SEGMENTS,
-        false,
-        false,
-    );
-    objects.push(SceneObjectData {
-        id: Some(EquipmentId::ReagentBottle),
-        color: BOTTLE_LABEL_COLOR,
-        mesh: label,
-        layer: Layer::Opaque,
-        center: Vec3::new(base.x, base.y + height * 0.41, base.z),
-        transform: ObjectTransform::Bottle,
     });
 }
 
