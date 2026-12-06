@@ -362,6 +362,11 @@ struct Uniforms {
     specular: Option<glow::UniformLocation>,
     alpha_edge: Option<glow::UniformLocation>,
     camera_position: Option<glow::UniformLocation>,
+    beaker_glass: Option<glow::UniformLocation>,
+    beaker_center: Option<glow::UniformLocation>,
+    camera_right: Option<glow::UniformLocation>,
+    camera_up: Option<glow::UniformLocation>,
+    scene_color: Option<glow::UniformLocation>,
 }
 
 pub struct Renderer {
@@ -380,6 +385,8 @@ pub struct Renderer {
     label_model: Option<glow::UniformLocation>,
     label_texture_uniform: Option<glow::UniformLocation>,
     label_texture: glow::Texture,
+    scene_color_texture: Option<glow::Texture>,
+    scene_color_size: (i32, i32),
     label_mesh: LabelGpu,
     camera: Camera,
     colliders: Vec<SceneCollider>,
@@ -451,6 +458,11 @@ impl Renderer {
             specular: unsafe { gl.get_uniform_location(program, "u_specular") },
             alpha_edge: unsafe { gl.get_uniform_location(program, "u_alpha_edge") },
             camera_position: unsafe { gl.get_uniform_location(program, "u_camera_position") },
+            beaker_glass: unsafe { gl.get_uniform_location(program, "u_beaker_glass") },
+            beaker_center: unsafe { gl.get_uniform_location(program, "u_beaker_center") },
+            camera_right: unsafe { gl.get_uniform_location(program, "u_camera_right") },
+            camera_up: unsafe { gl.get_uniform_location(program, "u_camera_up") },
+            scene_color: unsafe { gl.get_uniform_location(program, "u_scene_color") },
         };
 
         let particle_program = match unsafe {
@@ -665,6 +677,40 @@ impl Renderer {
             gl.enable(glow::DEPTH_TEST);
             gl.disable(glow::CULL_FACE);
             gl.enable(glow::PROGRAM_POINT_SIZE);
+            gl.use_program(Some(program));
+            gl.uniform_1_i32(uniforms.scene_color.as_ref(), 0);
+            let [x, _, z] = config.beaker_base_mm;
+            gl.uniform_2_f32(uniforms.beaker_center.as_ref(), x, z);
+            gl.use_program(None);
+        }
+        let scene_color_texture = unsafe { gl.create_texture() }
+            .inspect_err(|error| eprintln!("Glass refraction texture unavailable: {error}"))
+            .ok();
+        if let Some(texture) = scene_color_texture {
+            unsafe {
+                gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D,
+                    glow::TEXTURE_MIN_FILTER,
+                    glow::LINEAR as i32,
+                );
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D,
+                    glow::TEXTURE_MAG_FILTER,
+                    glow::LINEAR as i32,
+                );
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D,
+                    glow::TEXTURE_WRAP_S,
+                    glow::CLAMP_TO_EDGE as i32,
+                );
+                gl.tex_parameter_i32(
+                    glow::TEXTURE_2D,
+                    glow::TEXTURE_WRAP_T,
+                    glow::CLAMP_TO_EDGE as i32,
+                );
+                gl.bind_texture(glow::TEXTURE_2D, None);
+            }
         }
 
         Ok(Self {
@@ -683,6 +729,8 @@ impl Renderer {
             label_model,
             label_texture_uniform,
             label_texture,
+            scene_color_texture,
+            scene_color_size: (0, 0),
             label_mesh,
             camera: Camera::from_config(config),
             colliders: scene::equipment_colliders(config)
@@ -908,9 +956,53 @@ impl Renderer {
                 0.0,
             );
             self.draw_bubbles();
+            let mut beaker_glass = None;
             for index in self.sorted_indices(Layer::Glass) {
                 let object = &self.objects[index];
-                self.draw_object(object, identity, selected, false);
+                if object.id == Some(EquipmentId::LimewaterBeaker)
+                    && self.scene_color_texture.is_some()
+                {
+                    beaker_glass = Some(index);
+                } else {
+                    self.draw_object(object, identity, selected, false);
+                }
+            }
+            if let (Some(index), Some(texture)) = (beaker_glass, self.scene_color_texture) {
+                // Capture the equipment and liquids before drawing the receiving glass.
+                self.gl.active_texture(glow::TEXTURE0);
+                self.gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+                if self.scene_color_size != (width, height) {
+                    self.gl.copy_tex_image_2d(
+                        glow::TEXTURE_2D,
+                        0,
+                        glow::RGB8,
+                        0,
+                        0,
+                        width,
+                        height,
+                        0,
+                    );
+                    self.scene_color_size = (width, height);
+                } else {
+                    self.gl
+                        .copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
+                }
+                let right = self.camera.right();
+                let up = self.camera.up();
+                self.gl.uniform_3_f32(
+                    self.uniforms.camera_right.as_ref(),
+                    right.x,
+                    right.y,
+                    right.z,
+                );
+                self.gl
+                    .uniform_3_f32(self.uniforms.camera_up.as_ref(), up.x, up.y, up.z);
+                self.gl
+                    .uniform_1_i32(self.uniforms.beaker_glass.as_ref(), 1);
+                self.draw_object(&self.objects[index], identity, selected, false);
+                self.gl
+                    .uniform_1_i32(self.uniforms.beaker_glass.as_ref(), 0);
+                self.gl.bind_texture(glow::TEXTURE_2D, None);
             }
 
             let (particle_data, particle_count) = {
@@ -1206,6 +1298,9 @@ impl Drop for Renderer {
             self.gl.delete_program(self.background_program);
             self.gl.delete_vertex_array(self.background_vao);
             self.gl.delete_texture(self.label_texture);
+            if let Some(texture) = self.scene_color_texture {
+                self.gl.delete_texture(texture);
+            }
             self.gl.delete_program(self.label_program);
             self.label_mesh.dispose(&self.gl);
             self.gl.delete_program(self.particle_program);
