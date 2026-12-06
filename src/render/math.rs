@@ -173,6 +173,16 @@ impl Mat4 {
         matrix
     }
 
+    pub fn rotation_x(angle: f32) -> Self {
+        let mut matrix = Self::identity();
+        let (sin, cos) = angle.sin_cos();
+        matrix.columns[1][1] = cos;
+        matrix.columns[1][2] = sin;
+        matrix.columns[2][1] = -sin;
+        matrix.columns[2][2] = cos;
+        matrix
+    }
+
     /// Returns `self * other`.
     pub fn multiply(self, other: Self) -> Self {
         let mut product = Self {
@@ -200,7 +210,6 @@ impl Mat4 {
         array
     }
 
-    #[cfg(test)]
     pub fn transform_point(self, point: Vec3) -> [f32; 4] {
         let mut result = [0.0; 4];
         for row in 0..4 {

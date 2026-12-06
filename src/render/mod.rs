@@ -17,18 +17,26 @@ mod scene;
 use std::ffi::c_void;
 use std::fmt;
 use std::mem::size_of;
+use std::time::Duration;
 
-use computer_graphics_co2_lab::experiment::{EquipmentId, ExperimentConfig, ExperimentSnapshot};
+use computer_graphics_co2_lab::experiment::{
+    EquipmentId, ExperimentConfig, ExperimentSnapshot, ExperimentStage,
+};
+use computer_graphics_co2_lab::particles::{
+    DEFAULT_RATE_PER_SECOND, ParticleInput, ParticleSystem,
+};
 use glow::HasContext as _;
 
 use bubbles::BubbleSystem;
 use camera::Camera;
 use math::{Mat4, Vec3};
-use picking::SceneCollider;
+use picking::{Collider, SceneCollider};
 use scene::{Layer, MeshData, ObjectTransform};
 
 const SCENE_VERTEX_SHADER: &str = include_str!("shaders/scene.vert");
 const SCENE_FRAGMENT_SHADER: &str = include_str!("shaders/scene.frag");
+const PARTICLE_VERTEX_SHADER: &str = include_str!("shaders/particles.vert");
+const PARTICLE_FRAGMENT_SHADER: &str = include_str!("shaders/particles.frag");
 
 const BACKGROUND_COLOR: [f32; 4] = [0.09, 0.12, 0.16, 1.0];
 const BUBBLE_COLOR: [f32; 4] = [0.84, 0.94, 1.0, 0.55];
@@ -128,6 +136,73 @@ impl GpuMesh {
     }
 }
 
+struct ParticleGpu {
+    vertex_array: glow::VertexArray,
+    vertex_buffer: glow::Buffer,
+}
+
+impl ParticleGpu {
+    unsafe fn new(gl: &glow::Context) -> Result<Self, RenderError> {
+        let vertex_array = unsafe { gl.create_vertex_array() }
+            .map_err(|error| RenderError::new(format!("failed to create particle VAO: {error}")))?;
+        let vertex_buffer = match unsafe { gl.create_buffer() } {
+            Ok(buffer) => buffer,
+            Err(error) => {
+                unsafe { gl.delete_vertex_array(vertex_array) };
+                return Err(RenderError::new(format!(
+                    "failed to create particle VBO: {error}"
+                )));
+            }
+        };
+
+        unsafe {
+            gl.bind_vertex_array(Some(vertex_array));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(vertex_buffer));
+            let stride = 4 * size_of::<f32>() as i32;
+            gl.enable_vertex_attrib_array(0);
+            gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, stride, 0);
+            gl.enable_vertex_attrib_array(1);
+            gl.vertex_attrib_pointer_f32(
+                1,
+                1,
+                glow::FLOAT,
+                false,
+                stride,
+                3 * size_of::<f32>() as i32,
+            );
+            gl.bind_buffer(glow::ARRAY_BUFFER, None);
+            gl.bind_vertex_array(None);
+        }
+
+        Ok(Self {
+            vertex_array,
+            vertex_buffer,
+        })
+    }
+
+    unsafe fn upload(&self, gl: &glow::Context, data: &[f32]) {
+        unsafe {
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vertex_buffer));
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, f32_as_bytes(data), glow::DYNAMIC_DRAW);
+            gl.bind_buffer(glow::ARRAY_BUFFER, None);
+        }
+    }
+
+    unsafe fn draw(&self, gl: &glow::Context, count: i32) {
+        unsafe {
+            gl.bind_vertex_array(Some(self.vertex_array));
+            gl.draw_arrays(glow::POINTS, 0, count);
+        }
+    }
+
+    unsafe fn dispose(&self, gl: &glow::Context) {
+        unsafe {
+            gl.delete_buffer(self.vertex_buffer);
+            gl.delete_vertex_array(self.vertex_array);
+        }
+    }
+}
+
 struct SceneObject {
     id: Option<EquipmentId>,
     color: [f32; 4],
@@ -150,13 +225,25 @@ pub struct Renderer {
     gl: glow::Context,
     program: glow::Program,
     uniforms: Uniforms,
+    particle_program: glow::Program,
+    particle_view_proj: Option<glow::UniformLocation>,
+    particle_gpu: ParticleGpu,
+    particles: ParticleSystem,
     camera: Camera,
     colliders: Vec<SceneCollider>,
     objects: Vec<SceneObject>,
     bubble_mesh: GpuMesh,
     bubbles: BubbleSystem,
     config: ExperimentConfig,
-    bottle_pivot: Vec3,
+    bottle_mouth: Vec3,
+    bottle_base: Vec3,
+    bottle_radius: f32,
+    current_bottle_transform: Mat4,
+    current_pouring: bool,
+    current_pour_progress: f32,
+    funnel_mouth: Vec3,
+    cap_center: Vec3,
+    cap_table_position: Vec3,
     flask_base: Vec3,
     flask_liquid_index: Option<usize>,
     beaker_liquid_index: Option<usize>,
@@ -196,7 +283,7 @@ impl Renderer {
             );
         }
 
-        let program = unsafe { create_program(&gl) }?;
+        let program = unsafe { create_program(&gl, SCENE_VERTEX_SHADER, SCENE_FRAGMENT_SHADER) }?;
         let uniforms = Uniforms {
             view_proj: unsafe { gl.get_uniform_location(program, "u_view_proj") },
             model: unsafe { gl.get_uniform_location(program, "u_model") },
@@ -204,6 +291,28 @@ impl Renderer {
             selected: unsafe { gl.get_uniform_location(program, "u_selected") },
             unlit: unsafe { gl.get_uniform_location(program, "u_unlit") },
             camera_position: unsafe { gl.get_uniform_location(program, "u_camera_position") },
+        };
+
+        let particle_program = match unsafe {
+            create_program(&gl, PARTICLE_VERTEX_SHADER, PARTICLE_FRAGMENT_SHADER)
+        } {
+            Ok(program) => program,
+            Err(error) => {
+                unsafe { gl.delete_program(program) };
+                return Err(error);
+            }
+        };
+        let particle_view_proj =
+            unsafe { gl.get_uniform_location(particle_program, "u_view_proj") };
+        let particle_gpu = match unsafe { ParticleGpu::new(&gl) } {
+            Ok(gpu) => gpu,
+            Err(error) => {
+                unsafe {
+                    gl.delete_program(particle_program);
+                    gl.delete_program(program);
+                }
+                return Err(error);
+            }
         };
 
         let scene_data = scene::build_scene(config);
@@ -223,6 +332,8 @@ impl Renderer {
                         for object in &objects {
                             object.mesh.dispose(&gl);
                         }
+                        particle_gpu.dispose(&gl);
+                        gl.delete_program(particle_program);
                         gl.delete_program(program);
                     }
                     return Err(error);
@@ -238,6 +349,8 @@ impl Renderer {
                     for object in &objects {
                         object.mesh.dispose(&gl);
                     }
+                    particle_gpu.dispose(&gl);
+                    gl.delete_program(particle_program);
                     gl.delete_program(program);
                 }
                 return Err(error);
@@ -252,27 +365,59 @@ impl Renderer {
         });
         let last_flask_liquid_y = config
             .flask_liquid_y_mm(config.flask_initial_liquid_ml)
-            .unwrap_or(14.0);
+            .unwrap_or(config.flask_base_mm[1] + 14.0);
 
         unsafe {
             gl.enable(glow::DEPTH_TEST);
             gl.disable(glow::CULL_FACE);
+            gl.enable(glow::PROGRAM_POINT_SIZE);
         }
 
         Ok(Self {
             gl,
             program,
             uniforms,
+            particle_program,
+            particle_view_proj,
+            particle_gpu,
+            particles: ParticleSystem::new(),
             camera: Camera::from_config(config),
-            colliders: scene::equipment_colliders(config),
+            colliders: scene::equipment_colliders(config)
+                .into_iter()
+                .filter(|collider| collider.id != EquipmentId::ReagentBottle)
+                .collect(),
             objects,
             bubble_mesh,
             bubbles: BubbleSystem::new(),
             config: config.clone(),
-            bottle_pivot: Vec3::new(
+            bottle_mouth: Vec3::new(
+                config.reagent_bottle_base_mm[0],
+                config.reagent_bottle_base_mm[1] + config.reagent_bottle_height_mm,
+                config.reagent_bottle_base_mm[2],
+            ),
+            bottle_base: Vec3::new(
                 config.reagent_bottle_base_mm[0],
                 config.reagent_bottle_base_mm[1],
                 config.reagent_bottle_base_mm[2],
+            ),
+            bottle_radius: config.reagent_bottle_diameter_mm * 0.5,
+            current_bottle_transform: Mat4::identity(),
+            current_pouring: false,
+            current_pour_progress: 0.0,
+            funnel_mouth: Vec3::new(
+                config.funnel_mouth_mm[0],
+                config.funnel_mouth_mm[1],
+                config.funnel_mouth_mm[2],
+            ),
+            cap_center: Vec3::new(
+                config.reagent_bottle_base_mm[0],
+                config.reagent_bottle_base_mm[1] + config.reagent_bottle_height_mm * 0.965,
+                config.reagent_bottle_base_mm[2],
+            ),
+            cap_table_position: Vec3::new(
+                config.reagent_bottle_base_mm[0] + 40.0,
+                config.reagent_bottle_height_mm * 0.07 * 0.5,
+                config.reagent_bottle_base_mm[2] + 20.0,
             ),
             flask_base: Vec3::new(
                 config.flask_base_mm[0],
@@ -307,13 +452,37 @@ impl Renderer {
     /// Returns the equipment under a window-space cursor position, using the
     /// current camera and the current framebuffer/window sizes.
     pub fn pick_equipment(&self, x: f64, y: f64) -> Option<EquipmentId> {
+        let mut colliders = self.colliders.clone();
+        let base = self
+            .current_bottle_transform
+            .transform_point(self.bottle_base);
+        let mouth = self
+            .current_bottle_transform
+            .transform_point(self.bottle_mouth);
+        colliders.push(SceneCollider {
+            id: EquipmentId::ReagentBottle,
+            collider: Collider::Capsule {
+                a: Vec3::new(base[0], base[1], base[2]),
+                b: Vec3::new(mouth[0], mouth[1], mouth[2]),
+                radius: self.bottle_radius,
+            },
+        });
+        if self.current_pouring && self.current_pour_progress > 0.05 {
+            colliders.push(SceneCollider {
+                id: EquipmentId::ReagentBottle,
+                collider: Collider::Sphere {
+                    center: self.cap_table_position,
+                    radius: 12.0,
+                },
+            });
+        }
         picking::pick(
             &self.camera,
             self.framebuffer_size,
             self.window_size,
             x,
             y,
-            &self.colliders,
+            &colliders,
         )
     }
 
@@ -343,12 +512,19 @@ impl Renderer {
                 .uniform_3_f32(self.uniforms.camera_position.as_ref(), eye.x, eye.y, eye.z);
 
             let identity = Mat4::identity().to_array();
-            let bottle_model = Mat4::translation(self.bottle_pivot)
-                .multiply(Mat4::rotation_z(scene::bottle_pour_angle(
-                    snapshot.pour_progress,
-                )))
-                .multiply(Mat4::translation(-self.bottle_pivot))
+            let bottle_model = self.current_bottle_transform.to_array();
+            let cap_on_bottle = self
+                .current_bottle_transform
+                .multiply(Mat4::translation(self.cap_center))
                 .to_array();
+            let cap_on_table = Mat4::translation(self.cap_table_position)
+                .multiply(Mat4::rotation_x(std::f32::consts::PI))
+                .to_array();
+            let cap_model = if self.current_pouring && self.current_pour_progress > 0.05 {
+                cap_on_table
+            } else {
+                cap_on_bottle
+            };
             let marble_model = Mat4::translation(self.flask_base)
                 .multiply(Mat4::scale(scene::marble_scale(snapshot.reaction_progress)))
                 .multiply(Mat4::translation(-self.flask_base))
@@ -356,6 +532,7 @@ impl Renderer {
             let model_for = |transform| match transform {
                 ObjectTransform::Static => identity,
                 ObjectTransform::Bottle => bottle_model,
+                ObjectTransform::BottleCap => cap_model,
                 ObjectTransform::Marble => marble_model,
             };
             let selected = snapshot.selected_equipment;
@@ -388,6 +565,33 @@ impl Renderer {
                 self.draw_object(object, identity, selected, false);
             }
 
+            let (particle_data, particle_count) = {
+                let frame = self.particles.frame();
+                let mut data = Vec::with_capacity(frame.particles.len() * 4);
+                for particle in frame.particles {
+                    data.push(particle.position[0]);
+                    data.push(particle.position[1]);
+                    data.push(particle.position[2]);
+                    let normalized_age = if frame.lifetime > 0.0 {
+                        (particle.age / frame.lifetime).clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    };
+                    data.push(normalized_age);
+                }
+                (data, frame.particles.len() as i32)
+            };
+            if particle_count > 0 {
+                self.particle_gpu.upload(&self.gl, &particle_data);
+                self.gl.use_program(Some(self.particle_program));
+                self.gl.uniform_matrix_4_f32_slice(
+                    self.particle_view_proj.as_ref(),
+                    false,
+                    &view_proj,
+                );
+                self.particle_gpu.draw(&self.gl, particle_count);
+            }
+
             self.gl.depth_mask(true);
             self.gl.disable(glow::BLEND);
             self.gl.bind_vertex_array(None);
@@ -395,6 +599,13 @@ impl Renderer {
     }
 
     fn update_dynamic(&mut self, snapshot: &ExperimentSnapshot, dt: f32) {
+        let pouring = snapshot.stage == ExperimentStage::Pouring;
+        let bottle_progress = if pouring { snapshot.pour_progress } else { 0.0 };
+        self.current_bottle_transform =
+            scene::bottle_pour_transform(bottle_progress, self.bottle_mouth, self.funnel_mouth);
+        self.current_pouring = pouring;
+        self.current_pour_progress = snapshot.pour_progress;
+
         if let Some(index) = self.flask_liquid_index {
             let level = snapshot.flask_liquid_y_mm;
             if (level - self.last_flask_liquid_y).abs() > 0.01 {
@@ -415,6 +626,25 @@ impl Renderer {
             &self.config,
             snapshot.flask_liquid_y_mm,
         );
+
+        if snapshot.stage == ExperimentStage::AwaitReagent {
+            self.particles.reset();
+        } else {
+            let mouth = self
+                .current_bottle_transform
+                .transform_point(self.bottle_mouth);
+            let rate = if pouring {
+                DEFAULT_RATE_PER_SECOND
+            } else {
+                0.0
+            };
+            self.particles.step(ParticleInput {
+                dt: Duration::from_secs_f32(dt.max(0.0)),
+                emission_position: [mouth[0], mouth[1], mouth[2]],
+                direction: [0.0, -1.0, 0.0],
+                rate_per_second: rate,
+            });
+        }
     }
 
     fn sorted_indices(&self, layer: Layer) -> Vec<usize> {
@@ -499,27 +729,32 @@ impl Renderer {
 impl Drop for Renderer {
     fn drop(&mut self) {
         unsafe {
+            self.gl.delete_program(self.particle_program);
             self.gl.delete_program(self.program);
             for object in &self.objects {
                 object.mesh.dispose(&self.gl);
             }
             self.bubble_mesh.dispose(&self.gl);
+            self.particle_gpu.dispose(&self.gl);
         }
     }
 }
 
-unsafe fn create_program(gl: &glow::Context) -> Result<glow::Program, RenderError> {
+unsafe fn create_program(
+    gl: &glow::Context,
+    vertex_source: &str,
+    fragment_source: &str,
+) -> Result<glow::Program, RenderError> {
     let vertex_shader =
-        unsafe { compile_shader(gl, glow::VERTEX_SHADER, SCENE_VERTEX_SHADER, "vertex") }?;
-    let fragment_shader = match unsafe {
-        compile_shader(gl, glow::FRAGMENT_SHADER, SCENE_FRAGMENT_SHADER, "fragment")
-    } {
-        Ok(shader) => shader,
-        Err(error) => {
-            unsafe { gl.delete_shader(vertex_shader) };
-            return Err(error);
-        }
-    };
+        unsafe { compile_shader(gl, glow::VERTEX_SHADER, vertex_source, "vertex") }?;
+    let fragment_shader =
+        match unsafe { compile_shader(gl, glow::FRAGMENT_SHADER, fragment_source, "fragment") } {
+            Ok(shader) => shader,
+            Err(error) => {
+                unsafe { gl.delete_shader(vertex_shader) };
+                return Err(error);
+            }
+        };
 
     let program = match unsafe { gl.create_program() } {
         Ok(program) => program,

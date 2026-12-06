@@ -87,7 +87,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     print_snapshot(&snapshot);
                 }
                 glfw::WindowEvent::Key(Key::Num2, _, Action::Press, _) => {
-                    snapshot = demo::pouring(experiment.config(), 0.5);
+                    snapshot = demo::pouring(experiment.config(), 1.0);
                     print_snapshot(&snapshot);
                 }
                 glfw::WindowEvent::Key(Key::Num3, _, Action::Press, _) => {
