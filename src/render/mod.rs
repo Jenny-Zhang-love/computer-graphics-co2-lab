@@ -399,7 +399,7 @@ impl Renderer {
             ),
             cap_table_position: Vec3::new(
                 config.reagent_bottle_base_mm[0] + 40.0,
-                11.0,
+                config.reagent_bottle_height_mm * 0.07 * 0.5,
                 config.reagent_bottle_base_mm[2] + 20.0,
             ),
             flask_base: Vec3::new(
@@ -473,16 +473,19 @@ impl Renderer {
             let identity = Mat4::identity().to_array();
             let pouring = snapshot.stage == ExperimentStage::Pouring;
             let bottle_progress = if pouring { snapshot.pour_progress } else { 0.0 };
-            let bottle_model =
-                scene::bottle_pour_transform(bottle_progress, self.bottle_mouth, self.funnel_mouth)
-                    .to_array();
+            let bottle_transform =
+                scene::bottle_pour_transform(bottle_progress, self.bottle_mouth, self.funnel_mouth);
+            let bottle_model = bottle_transform.to_array();
+            let cap_on_bottle = bottle_transform
+                .multiply(Mat4::translation(self.cap_center))
+                .to_array();
+            let cap_on_table = Mat4::translation(self.cap_table_position)
+                .multiply(Mat4::rotation_x(std::f32::consts::PI))
+                .to_array();
             let cap_model = if pouring && snapshot.pour_progress > 0.05 {
-                Mat4::translation(self.cap_table_position)
-                    .multiply(Mat4::rotation_x(std::f32::consts::FRAC_PI_2))
-                    .multiply(Mat4::translation(-self.cap_center))
-                    .to_array()
+                cap_on_table
             } else {
-                bottle_model
+                cap_on_bottle
             };
             let marble_model = Mat4::translation(self.flask_base)
                 .multiply(Mat4::scale(scene::marble_scale(snapshot.reaction_progress)))
