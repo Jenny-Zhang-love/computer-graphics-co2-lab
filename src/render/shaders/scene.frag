@@ -98,8 +98,8 @@ void main() {
 
     if (u_selected > 0.0) {
         vec3 highlight = vec3(1.0, 0.82, 0.25);
-        color = mix(color, highlight, 0.28 * u_selected);
-        color += rim * vec3(0.55, 0.45, 0.15) * u_selected;
+        float highlight_strength = mix(0.45 * rim, 0.28, u_color.a);
+        color = mix(color, highlight, highlight_strength * u_selected);
     }
 
     frag_color = vec4(color, alpha);

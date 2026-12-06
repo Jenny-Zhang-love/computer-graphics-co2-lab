@@ -218,18 +218,19 @@ mod tests {
     #[test]
     fn overlapping_colliders_return_the_nearest() {
         let camera = Camera::from_config(&ExperimentConfig::default());
+        let front_center = camera.target - camera.forward() * 100.0;
         let colliders = [
             SceneCollider {
                 id: EquipmentId::ReagentBottle,
                 collider: Collider::Sphere {
-                    center: Vec3::new(0.0, 67.0, 100.0),
+                    center: front_center,
                     radius: 20.0,
                 },
             },
             SceneCollider {
                 id: EquipmentId::LimewaterBeaker,
                 collider: Collider::Sphere {
-                    center: Vec3::new(0.0, 67.0, 0.0),
+                    center: camera.target,
                     radius: 20.0,
                 },
             },

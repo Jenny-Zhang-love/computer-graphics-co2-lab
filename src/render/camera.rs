@@ -16,7 +16,9 @@ const ORBIT_SENSITIVITY: f32 = 0.007;
 const ZOOM_SENSITIVITY: f32 = 0.12;
 const NEAR_PLANE_MM: f32 = 1.0;
 const FAR_PLANE_MM: f32 = 3000.0;
-const INITIAL_PITCH_RAD: f32 = 0.14;
+const INITIAL_YAW_RAD: f32 = 0.13;
+const INITIAL_PITCH_RAD: f32 = 0.27;
+const MIN_FRAMING_ASPECT: f32 = 4.0 / 3.0;
 const GROUND_CLEARANCE_MM: f32 = 5.0;
 
 #[derive(Clone, Copy, Debug)]
@@ -34,7 +36,7 @@ impl Camera {
         Self {
             target: Vec3::new(x, y, z),
             distance: config.camera_distance_mm,
-            yaw: 0.0,
+            yaw: INITIAL_YAW_RAD,
             pitch: INITIAL_PITCH_RAD,
             fov_y_rad: config.camera_vertical_fov_deg.to_radians(),
         }
@@ -63,8 +65,17 @@ impl Camera {
     }
 
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
-        Mat4::perspective(self.fov_y_rad, aspect, NEAR_PLANE_MM, FAR_PLANE_MM)
-            .multiply(Mat4::look_at(self.eye(), self.target, Vec3::Y))
+        let fov_y_rad = 2.0 * self.tan_half_fov(aspect).atan();
+        Mat4::perspective(fov_y_rad, aspect, NEAR_PLANE_MM, FAR_PLANE_MM).multiply(Mat4::look_at(
+            self.eye(),
+            self.target,
+            Vec3::Y,
+        ))
+    }
+
+    fn tan_half_fov(&self, aspect: f32) -> f32 {
+        // Preserve horizontal coverage when the framebuffer is narrower than 4:3.
+        (self.fov_y_rad * 0.5).tan() * (MIN_FRAMING_ASPECT / aspect).max(1.0)
     }
 
     pub fn orbit(&mut self, delta_x: f32, delta_y: f32) {
@@ -124,7 +135,7 @@ impl Camera {
         let ndc_y = 1.0 - 2.0 * pixel_y / framebuffer_height;
 
         let aspect = framebuffer_width / framebuffer_height;
-        let tan_half_fov = (self.fov_y_rad * 0.5).tan();
+        let tan_half_fov = self.tan_half_fov(aspect);
         let direction = (self.forward()
             + self.right() * (ndc_x * tan_half_fov * aspect)
             + self.up() * (ndc_y * tan_half_fov))
@@ -173,6 +184,47 @@ mod tests {
 
     fn default_camera() -> Camera {
         Camera::from_config(&ExperimentConfig::default())
+    }
+
+    #[test]
+    fn default_view_keeps_all_equipment_in_frame() {
+        use crate::render::scene::{Layer, build_scene};
+
+        let config = ExperimentConfig::default();
+        let camera = Camera::from_config(&config);
+        let scene = build_scene(&config);
+        for (width, height) in [(1280, 720), (600, 720)] {
+            let view_proj = camera.view_proj(width as f32 / height as f32);
+            for object in scene
+                .iter()
+                .filter(|object| object.id.is_some() && object.layer != Layer::Shadow)
+            {
+                for vertex in object.mesh.vertices.chunks_exact(6) {
+                    let point = Vec3::new(vertex[0], vertex[1], vertex[2]);
+                    let [x, y, _, w] = view_proj.transform_point(point);
+                    assert!(
+                        w > 0.0 && x.abs() < 0.9 * w && y.abs() < 0.9 * w,
+                        "{:?} at {point:?} exceeds the frame margin for {width}x{height}",
+                        object.id,
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_view_picking_matches_off_center_projection() {
+        let camera = default_camera();
+        let window = (600, 720);
+        let framebuffer = (1200, 1440);
+        let point = Vec3::new(150.0, 29.0, 0.0);
+        let (x, y) = camera
+            .project_to_window(point, framebuffer, window)
+            .unwrap();
+        let ray = camera
+            .ray_from_window_pixel(framebuffer, window, x.into(), y.into())
+            .unwrap();
+        assert!(ray.direction.dot((point - ray.origin).normalize()) > 0.9999);
     }
 
     #[test]

@@ -64,9 +64,9 @@ const OPAQUE_MATERIAL: Material = Material {
 };
 const GLASS_MATERIAL: Material = Material {
     fresnel: 1.0,
-    reflectivity: 1.10,
-    specular: 1.0,
-    alpha_edge: 0.40,
+    reflectivity: 0.74,
+    specular: 0.74,
+    alpha_edge: 0.30,
 };
 const LIQUID_MATERIAL: Material = Material {
     fresnel: 0.45,
