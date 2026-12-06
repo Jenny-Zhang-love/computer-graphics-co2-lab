@@ -45,6 +45,8 @@ const LABEL_TEXTURE_BYTES: &[u8] = include_bytes!("../../assets/reagent_label.pp
 
 const BACKGROUND_COLOR: [f32; 4] = [0.37, 0.43, 0.49, 1.0];
 const BUBBLE_COLOR: [f32; 4] = [0.84, 0.94, 1.0, 0.55];
+const FLASK_MENISCUS_COLOR: [f32; 4] = [0.72, 0.88, 0.92, 0.62];
+const BEAKER_MENISCUS_COLOR: [f32; 4] = [0.78, 0.86, 0.88, 0.62];
 
 #[derive(Clone, Copy)]
 struct Material {
@@ -68,8 +70,8 @@ const GLASS_MATERIAL: Material = Material {
 };
 const LIQUID_MATERIAL: Material = Material {
     fresnel: 0.45,
-    reflectivity: 0.12,
-    specular: 0.50,
+    reflectivity: 0.35,
+    specular: 0.65,
     alpha_edge: 0.10,
 };
 const BUBBLE_MATERIAL: Material = Material {
@@ -353,6 +355,8 @@ struct Uniforms {
     color: Option<glow::UniformLocation>,
     selected: Option<glow::UniformLocation>,
     unlit: Option<glow::UniformLocation>,
+    shadow_center: Option<glow::UniformLocation>,
+    shadow_radius: Option<glow::UniformLocation>,
     fresnel: Option<glow::UniformLocation>,
     reflectivity: Option<glow::UniformLocation>,
     specular: Option<glow::UniformLocation>,
@@ -382,6 +386,8 @@ pub struct Renderer {
     objects: Vec<SceneObject>,
     bubble_mesh: GpuMesh,
     bubbles: BubbleSystem,
+    flask_meniscus_mesh: GpuMesh,
+    beaker_meniscus_mesh: GpuMesh,
     config: ExperimentConfig,
     bottle_mouth: Vec3,
     bottle_base: Vec3,
@@ -438,6 +444,8 @@ impl Renderer {
             color: unsafe { gl.get_uniform_location(program, "u_color") },
             selected: unsafe { gl.get_uniform_location(program, "u_selected") },
             unlit: unsafe { gl.get_uniform_location(program, "u_unlit") },
+            shadow_center: unsafe { gl.get_uniform_location(program, "u_shadow_center") },
+            shadow_radius: unsafe { gl.get_uniform_location(program, "u_shadow_radius") },
             fresnel: unsafe { gl.get_uniform_location(program, "u_fresnel") },
             reflectivity: unsafe { gl.get_uniform_location(program, "u_reflectivity") },
             specular: unsafe { gl.get_uniform_location(program, "u_specular") },
@@ -607,6 +615,51 @@ impl Renderer {
         let last_flask_liquid_y = config
             .flask_liquid_y_mm(config.flask_initial_liquid_ml)
             .unwrap_or(config.flask_base_mm[1] + 14.0);
+        let flask_meniscus_mesh = match unsafe {
+            GpuMesh::new(
+                &gl,
+                &scene::build_flask_meniscus(config, last_flask_liquid_y),
+            )
+        } {
+            Ok(mesh) => mesh,
+            Err(error) => {
+                unsafe {
+                    label_mesh.dispose(&gl);
+                    gl.delete_texture(label_texture);
+                    gl.delete_program(label_program);
+                    for object in &objects {
+                        object.mesh.dispose(&gl);
+                    }
+                    particle_gpu.dispose(&gl);
+                    gl.delete_vertex_array(background_vao);
+                    gl.delete_program(background_program);
+                    gl.delete_program(particle_program);
+                    gl.delete_program(program);
+                }
+                return Err(error);
+            }
+        };
+        let beaker_meniscus_mesh =
+            match unsafe { GpuMesh::new(&gl, &scene::build_beaker_meniscus(config)) } {
+                Ok(mesh) => mesh,
+                Err(error) => {
+                    unsafe {
+                        flask_meniscus_mesh.dispose(&gl);
+                        label_mesh.dispose(&gl);
+                        gl.delete_texture(label_texture);
+                        gl.delete_program(label_program);
+                        for object in &objects {
+                            object.mesh.dispose(&gl);
+                        }
+                        particle_gpu.dispose(&gl);
+                        gl.delete_vertex_array(background_vao);
+                        gl.delete_program(background_program);
+                        gl.delete_program(particle_program);
+                        gl.delete_program(program);
+                    }
+                    return Err(error);
+                }
+            };
 
         unsafe {
             gl.enable(glow::DEPTH_TEST);
@@ -639,6 +692,8 @@ impl Renderer {
             objects,
             bubble_mesh,
             bubbles: BubbleSystem::new(),
+            flask_meniscus_mesh,
+            beaker_meniscus_mesh,
             config: config.clone(),
             bottle_mouth: Vec3::new(
                 config.reagent_bottle_base_mm[0],
@@ -797,6 +852,7 @@ impl Renderer {
                 ObjectTransform::Bottle => bottle_model,
                 ObjectTransform::BottleCap => cap_model,
                 ObjectTransform::Marble => marble_model,
+                ObjectTransform::Shadow(_) => identity,
             };
             let selected = snapshot.selected_equipment;
 
@@ -818,12 +874,39 @@ impl Renderer {
 
             for index in self.sorted_indices(Layer::Shadow) {
                 let object = &self.objects[index];
+                let is_bottle_shadow = (object.center.x - self.bottle_base.x).abs() < 0.5
+                    && (object.center.z - self.bottle_base.z).abs() < 0.5;
+                if is_bottle_shadow && self.current_pouring {
+                    continue;
+                }
                 self.draw_object(object, identity, selected, true);
             }
             for index in self.sorted_indices(Layer::Liquid) {
                 let object = &self.objects[index];
                 self.draw_object(object, identity, selected, false);
             }
+            let flask_selected = selected == Some(EquipmentId::ReactionFlask);
+            self.draw_mesh(
+                &self.flask_meniscus_mesh,
+                identity,
+                FLASK_MENISCUS_COLOR,
+                flask_selected,
+                false,
+                LIQUID_MATERIAL,
+                [0.0, 0.0],
+                0.0,
+            );
+            let beaker_selected = selected == Some(EquipmentId::LimewaterBeaker);
+            self.draw_mesh(
+                &self.beaker_meniscus_mesh,
+                identity,
+                BEAKER_MENISCUS_COLOR,
+                beaker_selected,
+                false,
+                LIQUID_MATERIAL,
+                [0.0, 0.0],
+                0.0,
+            );
             self.draw_bubbles();
             for index in self.sorted_indices(Layer::Glass) {
                 let object = &self.objects[index];
@@ -866,8 +949,19 @@ impl Renderer {
     fn update_dynamic(&mut self, snapshot: &ExperimentSnapshot, dt: f32) {
         let pouring = snapshot.stage == ExperimentStage::Pouring;
         let bottle_progress = if pouring { snapshot.pour_progress } else { 0.0 };
+        let full_angle = scene::bottle_pour_angle(1.0);
+        let (sin_angle, cos_angle) = full_angle.sin_cos();
+        let bottle_up = Vec3::new(-sin_angle, cos_angle, 0.0);
+        let gravity = Vec3::new(0.0, -1.0, 0.0);
+        let lip_direction = gravity - bottle_up * gravity.dot(bottle_up);
+        let lip_offset = if lip_direction.length() > 1e-4 {
+            lip_direction.normalize() * 9.0
+        } else {
+            Vec3::new(0.0, 0.0, 0.0)
+        };
+        let pour_target = self.funnel_mouth + Vec3::new(0.0, 8.0, 0.0) - lip_offset;
         self.current_bottle_transform =
-            scene::bottle_pour_transform(bottle_progress, self.bottle_mouth, self.funnel_mouth);
+            scene::bottle_pour_transform(bottle_progress, self.bottle_mouth, pour_target);
         self.current_pouring = pouring;
         self.current_pour_progress = snapshot.pour_progress;
 
@@ -878,6 +972,8 @@ impl Renderer {
                 let gl = &self.gl;
                 let object = &mut self.objects[index];
                 unsafe { object.mesh.update(gl, &mesh) };
+                let meniscus = scene::build_flask_meniscus(&self.config, level);
+                unsafe { self.flask_meniscus_mesh.update(&self.gl, &meniscus) };
                 object.center.y = (self.flask_base.y + level) * 0.5;
                 self.last_flask_liquid_y = level;
             }
@@ -898,6 +994,19 @@ impl Renderer {
             let mouth = self
                 .current_bottle_transform
                 .transform_point(self.bottle_mouth);
+            let above_mouth = self
+                .current_bottle_transform
+                .transform_point(self.bottle_mouth - Vec3::new(0.0, 1.0, 0.0));
+            let mouth = Vec3::new(mouth[0], mouth[1], mouth[2]);
+            let above_mouth = Vec3::new(above_mouth[0], above_mouth[1], above_mouth[2]);
+            let bottle_up = (mouth - above_mouth).normalize();
+            let gravity = Vec3::new(0.0, -1.0, 0.0);
+            let lip_direction = gravity - bottle_up * gravity.dot(bottle_up);
+            let lip = if lip_direction.length() > 1e-4 {
+                mouth + lip_direction.normalize() * 9.0
+            } else {
+                mouth
+            };
             let rate = if pouring {
                 DEFAULT_RATE_PER_SECOND
             } else {
@@ -905,7 +1014,7 @@ impl Renderer {
             };
             self.particles.step(ParticleInput {
                 dt: Duration::from_secs_f32(dt.max(0.0)),
-                emission_position: [mouth[0], mouth[1], mouth[2]],
+                emission_position: [lip.x, lip.y, lip.z],
                 direction: [0.0, -1.0, 0.0],
                 rate_per_second: rate,
             });
@@ -986,7 +1095,64 @@ impl Renderer {
                 .uniform_1_f32(self.uniforms.specular.as_ref(), material.specular);
             self.gl
                 .uniform_1_f32(self.uniforms.alpha_edge.as_ref(), material.alpha_edge);
+            let (shadow_center, shadow_radius) = match object.transform {
+                ObjectTransform::Shadow(radius) => ([object.center.x, object.center.z], radius),
+                _ => ([0.0, 0.0], 0.0),
+            };
+            self.gl.uniform_2_f32(
+                self.uniforms.shadow_center.as_ref(),
+                shadow_center[0],
+                shadow_center[1],
+            );
+            self.gl
+                .uniform_1_f32(self.uniforms.shadow_radius.as_ref(), shadow_radius);
             object.mesh.draw(&self.gl);
+        }
+    }
+
+    unsafe fn draw_mesh(
+        &self,
+        mesh: &GpuMesh,
+        model: [f32; 16],
+        color: [f32; 4],
+        selected: bool,
+        unlit: bool,
+        material: Material,
+        shadow_center: [f32; 2],
+        shadow_radius: f32,
+    ) {
+        unsafe {
+            self.gl
+                .uniform_matrix_4_f32_slice(self.uniforms.model.as_ref(), false, &model);
+            self.gl.uniform_4_f32(
+                self.uniforms.color.as_ref(),
+                color[0],
+                color[1],
+                color[2],
+                color[3],
+            );
+            self.gl.uniform_1_f32(
+                self.uniforms.selected.as_ref(),
+                if selected { 1.0 } else { 0.0 },
+            );
+            self.gl
+                .uniform_1_f32(self.uniforms.unlit.as_ref(), if unlit { 1.0 } else { 0.0 });
+            self.gl.uniform_2_f32(
+                self.uniforms.shadow_center.as_ref(),
+                shadow_center[0],
+                shadow_center[1],
+            );
+            self.gl
+                .uniform_1_f32(self.uniforms.shadow_radius.as_ref(), shadow_radius);
+            self.gl
+                .uniform_1_f32(self.uniforms.fresnel.as_ref(), material.fresnel);
+            self.gl
+                .uniform_1_f32(self.uniforms.reflectivity.as_ref(), material.reflectivity);
+            self.gl
+                .uniform_1_f32(self.uniforms.specular.as_ref(), material.specular);
+            self.gl
+                .uniform_1_f32(self.uniforms.alpha_edge.as_ref(), material.alpha_edge);
+            mesh.draw(&self.gl);
         }
     }
 
@@ -1048,6 +1214,8 @@ impl Drop for Renderer {
                 object.mesh.dispose(&self.gl);
             }
             self.bubble_mesh.dispose(&self.gl);
+            self.flask_meniscus_mesh.dispose(&self.gl);
+            self.beaker_meniscus_mesh.dispose(&self.gl);
             self.particle_gpu.dispose(&self.gl);
         }
     }
