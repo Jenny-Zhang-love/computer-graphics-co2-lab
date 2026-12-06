@@ -43,6 +43,39 @@ const BACKGROUND_FRAGMENT_SHADER: &str = include_str!("shaders/background.frag")
 const BACKGROUND_COLOR: [f32; 4] = [0.37, 0.43, 0.49, 1.0];
 const BUBBLE_COLOR: [f32; 4] = [0.84, 0.94, 1.0, 0.55];
 
+#[derive(Clone, Copy)]
+struct Material {
+    fresnel: f32,
+    reflectivity: f32,
+    specular: f32,
+    alpha_edge: f32,
+}
+
+const OPAQUE_MATERIAL: Material = Material {
+    fresnel: 0.0,
+    reflectivity: 0.0,
+    specular: 0.18,
+    alpha_edge: 0.0,
+};
+const GLASS_MATERIAL: Material = Material {
+    fresnel: 1.0,
+    reflectivity: 0.80,
+    specular: 0.85,
+    alpha_edge: 0.40,
+};
+const LIQUID_MATERIAL: Material = Material {
+    fresnel: 0.45,
+    reflectivity: 0.12,
+    specular: 0.50,
+    alpha_edge: 0.10,
+};
+const BUBBLE_MATERIAL: Material = Material {
+    fresnel: 1.0,
+    reflectivity: 0.25,
+    specular: 0.60,
+    alpha_edge: 0.20,
+};
+
 #[derive(Debug)]
 pub struct RenderError {
     message: String,
@@ -220,6 +253,10 @@ struct Uniforms {
     color: Option<glow::UniformLocation>,
     selected: Option<glow::UniformLocation>,
     unlit: Option<glow::UniformLocation>,
+    fresnel: Option<glow::UniformLocation>,
+    reflectivity: Option<glow::UniformLocation>,
+    specular: Option<glow::UniformLocation>,
+    alpha_edge: Option<glow::UniformLocation>,
     camera_position: Option<glow::UniformLocation>,
 }
 
@@ -295,6 +332,10 @@ impl Renderer {
             color: unsafe { gl.get_uniform_location(program, "u_color") },
             selected: unsafe { gl.get_uniform_location(program, "u_selected") },
             unlit: unsafe { gl.get_uniform_location(program, "u_unlit") },
+            fresnel: unsafe { gl.get_uniform_location(program, "u_fresnel") },
+            reflectivity: unsafe { gl.get_uniform_location(program, "u_reflectivity") },
+            specular: unsafe { gl.get_uniform_location(program, "u_specular") },
+            alpha_edge: unsafe { gl.get_uniform_location(program, "u_alpha_edge") },
             camera_position: unsafe { gl.get_uniform_location(program, "u_camera_position") },
         };
 
@@ -744,6 +785,19 @@ impl Renderer {
             );
             self.gl
                 .uniform_1_f32(self.uniforms.unlit.as_ref(), if unlit { 1.0 } else { 0.0 });
+            let material = match object.layer {
+                Layer::Glass => GLASS_MATERIAL,
+                Layer::Liquid => LIQUID_MATERIAL,
+                _ => OPAQUE_MATERIAL,
+            };
+            self.gl
+                .uniform_1_f32(self.uniforms.fresnel.as_ref(), material.fresnel);
+            self.gl
+                .uniform_1_f32(self.uniforms.reflectivity.as_ref(), material.reflectivity);
+            self.gl
+                .uniform_1_f32(self.uniforms.specular.as_ref(), material.specular);
+            self.gl
+                .uniform_1_f32(self.uniforms.alpha_edge.as_ref(), material.alpha_edge);
             object.mesh.draw(&self.gl);
         }
     }
@@ -774,6 +828,18 @@ impl Renderer {
                 );
                 self.gl.uniform_1_f32(self.uniforms.selected.as_ref(), 0.0);
                 self.gl.uniform_1_f32(self.uniforms.unlit.as_ref(), 0.0);
+                self.gl
+                    .uniform_1_f32(self.uniforms.fresnel.as_ref(), BUBBLE_MATERIAL.fresnel);
+                self.gl.uniform_1_f32(
+                    self.uniforms.reflectivity.as_ref(),
+                    BUBBLE_MATERIAL.reflectivity,
+                );
+                self.gl
+                    .uniform_1_f32(self.uniforms.specular.as_ref(), BUBBLE_MATERIAL.specular);
+                self.gl.uniform_1_f32(
+                    self.uniforms.alpha_edge.as_ref(),
+                    BUBBLE_MATERIAL.alpha_edge,
+                );
                 self.bubble_mesh.draw(&self.gl);
             }
         }
