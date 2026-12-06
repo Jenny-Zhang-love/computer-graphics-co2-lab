@@ -949,8 +949,9 @@ impl Renderer {
     fn update_dynamic(&mut self, snapshot: &ExperimentSnapshot, dt: f32) {
         let pouring = snapshot.stage == ExperimentStage::Pouring;
         let bottle_progress = if pouring { snapshot.pour_progress } else { 0.0 };
+        let pour_target = self.funnel_mouth + Vec3::new(12.0, 12.0, 0.0);
         self.current_bottle_transform =
-            scene::bottle_pour_transform(bottle_progress, self.bottle_mouth, self.funnel_mouth);
+            scene::bottle_pour_transform(bottle_progress, self.bottle_mouth, pour_target);
         self.current_pouring = pouring;
         self.current_pour_progress = snapshot.pour_progress;
 
