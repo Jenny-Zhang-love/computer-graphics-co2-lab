@@ -11,7 +11,7 @@ use computer_graphics_co2_lab::experiment::{EquipmentId, ExperimentConfig};
 use super::math::Vec3;
 use super::picking::{Collider, SceneCollider};
 
-const GROUND_COLOR: [f32; 4] = [0.13, 0.15, 0.18, 1.0];
+const GROUND_COLOR: [f32; 4] = [0.30, 0.33, 0.37, 1.0];
 const BOTTLE_GLASS_COLOR: [f32; 4] = [0.46, 0.28, 0.10, 1.0];
 const BOTTLE_CAP_COLOR: [f32; 4] = [0.45, 0.35, 0.24, 1.0];
 const BOTTLE_LABEL_COLOR: [f32; 4] = [0.86, 0.82, 0.70, 1.0];

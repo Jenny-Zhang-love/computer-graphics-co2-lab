@@ -37,8 +37,10 @@ const SCENE_VERTEX_SHADER: &str = include_str!("shaders/scene.vert");
 const SCENE_FRAGMENT_SHADER: &str = include_str!("shaders/scene.frag");
 const PARTICLE_VERTEX_SHADER: &str = include_str!("shaders/particles.vert");
 const PARTICLE_FRAGMENT_SHADER: &str = include_str!("shaders/particles.frag");
+const BACKGROUND_VERTEX_SHADER: &str = include_str!("shaders/background.vert");
+const BACKGROUND_FRAGMENT_SHADER: &str = include_str!("shaders/background.frag");
 
-const BACKGROUND_COLOR: [f32; 4] = [0.09, 0.12, 0.16, 1.0];
+const BACKGROUND_COLOR: [f32; 4] = [0.37, 0.43, 0.49, 1.0];
 const BUBBLE_COLOR: [f32; 4] = [0.84, 0.94, 1.0, 0.55];
 
 #[derive(Debug)]
@@ -229,6 +231,9 @@ pub struct Renderer {
     particle_view_proj: Option<glow::UniformLocation>,
     particle_gpu: ParticleGpu,
     particles: ParticleSystem,
+    background_program: glow::Program,
+    background_aspect: Option<glow::UniformLocation>,
+    background_vao: glow::VertexArray,
     camera: Camera,
     colliders: Vec<SceneCollider>,
     objects: Vec<SceneObject>,
@@ -315,6 +320,35 @@ impl Renderer {
             }
         };
 
+        let background_program = match unsafe {
+            create_program(&gl, BACKGROUND_VERTEX_SHADER, BACKGROUND_FRAGMENT_SHADER)
+        } {
+            Ok(program) => program,
+            Err(error) => {
+                unsafe {
+                    particle_gpu.dispose(&gl);
+                    gl.delete_program(particle_program);
+                    gl.delete_program(program);
+                }
+                return Err(error);
+            }
+        };
+        let background_aspect = unsafe { gl.get_uniform_location(background_program, "u_aspect") };
+        let background_vao = match unsafe { gl.create_vertex_array() } {
+            Ok(vao) => vao,
+            Err(error) => {
+                unsafe {
+                    gl.delete_program(background_program);
+                    particle_gpu.dispose(&gl);
+                    gl.delete_program(particle_program);
+                    gl.delete_program(program);
+                }
+                return Err(RenderError::new(format!(
+                    "failed to create background VAO: {error}"
+                )));
+            }
+        };
+
         let scene_data = scene::build_scene(config);
         let mut objects = Vec::with_capacity(scene_data.len());
         for data in scene_data {
@@ -333,6 +367,8 @@ impl Renderer {
                             object.mesh.dispose(&gl);
                         }
                         particle_gpu.dispose(&gl);
+                        gl.delete_vertex_array(background_vao);
+                        gl.delete_program(background_program);
                         gl.delete_program(particle_program);
                         gl.delete_program(program);
                     }
@@ -350,6 +386,8 @@ impl Renderer {
                         object.mesh.dispose(&gl);
                     }
                     particle_gpu.dispose(&gl);
+                    gl.delete_vertex_array(background_vao);
+                    gl.delete_program(background_program);
                     gl.delete_program(particle_program);
                     gl.delete_program(program);
                 }
@@ -381,6 +419,9 @@ impl Renderer {
             particle_view_proj,
             particle_gpu,
             particles: ParticleSystem::new(),
+            background_program,
+            background_aspect,
+            background_vao,
             camera: Camera::from_config(config),
             colliders: scene::equipment_colliders(config)
                 .into_iter()
@@ -503,6 +544,19 @@ impl Renderer {
                 .clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
 
             let aspect = width as f32 / height as f32;
+
+            self.gl.disable(glow::DEPTH_TEST);
+            self.gl.depth_mask(false);
+            self.gl.disable(glow::BLEND);
+            self.gl.use_program(Some(self.background_program));
+            self.gl
+                .uniform_1_f32(self.background_aspect.as_ref(), aspect);
+            self.gl.bind_vertex_array(Some(self.background_vao));
+            self.gl.draw_arrays(glow::TRIANGLES, 0, 3);
+            self.gl.bind_vertex_array(None);
+            self.gl.depth_mask(true);
+            self.gl.enable(glow::DEPTH_TEST);
+
             let view_proj = self.camera.view_proj(aspect).to_array();
             self.gl.use_program(Some(self.program));
             self.gl
@@ -729,6 +783,8 @@ impl Renderer {
 impl Drop for Renderer {
     fn drop(&mut self) {
         unsafe {
+            self.gl.delete_program(self.background_program);
+            self.gl.delete_vertex_array(self.background_vao);
             self.gl.delete_program(self.particle_program);
             self.gl.delete_program(self.program);
             for object in &self.objects {
