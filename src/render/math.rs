@@ -137,6 +137,42 @@ impl Mat4 {
         matrix
     }
 
+    pub fn identity() -> Self {
+        let mut matrix = Self {
+            columns: [[0.0; 4]; 4],
+        };
+        for index in 0..4 {
+            matrix.columns[index][index] = 1.0;
+        }
+        matrix
+    }
+
+    pub fn translation(offset: Vec3) -> Self {
+        let mut matrix = Self::identity();
+        matrix.columns[3][0] = offset.x;
+        matrix.columns[3][1] = offset.y;
+        matrix.columns[3][2] = offset.z;
+        matrix
+    }
+
+    pub fn scale(factor: f32) -> Self {
+        let mut matrix = Self::identity();
+        matrix.columns[0][0] = factor;
+        matrix.columns[1][1] = factor;
+        matrix.columns[2][2] = factor;
+        matrix
+    }
+
+    pub fn rotation_z(angle: f32) -> Self {
+        let mut matrix = Self::identity();
+        let (sin, cos) = angle.sin_cos();
+        matrix.columns[0][0] = cos;
+        matrix.columns[0][1] = sin;
+        matrix.columns[1][0] = -sin;
+        matrix.columns[1][1] = cos;
+        matrix
+    }
+
     /// Returns `self * other`.
     pub fn multiply(self, other: Self) -> Self {
         let mut product = Self {

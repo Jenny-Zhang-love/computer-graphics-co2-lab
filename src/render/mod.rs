@@ -1,10 +1,14 @@
-//! Scene renderer: simplified equipment, orbit camera and picking.
+//! Scene renderer: snapshot-driven experiment visuals, orbit camera and picking.
 //!
 //! The window and event loop live in `main.rs`. This module owns the GL
-//! context, the scene shader, the equipment meshes and the camera. Picking
-//! uses the same camera and viewport as rendering, so a clicked pixel and the
-//! visible object stay in sync after orbiting, zooming or resizing.
+//! context, the scene shader, the equipment meshes, the camera and the gas
+//! bubble system. Picking uses the same camera and viewport as rendering, so a
+//! clicked pixel and the visible object stay in sync after orbiting, zooming
+//! or resizing.
 
+pub(crate) mod demo;
+
+mod bubbles;
 mod camera;
 mod math;
 mod picking;
@@ -14,17 +18,20 @@ use std::ffi::c_void;
 use std::fmt;
 use std::mem::size_of;
 
-use computer_graphics_co2_lab::experiment::{EquipmentId, ExperimentConfig};
+use computer_graphics_co2_lab::experiment::{EquipmentId, ExperimentConfig, ExperimentSnapshot};
 use glow::HasContext as _;
 
+use bubbles::BubbleSystem;
 use camera::Camera;
+use math::{Mat4, Vec3};
 use picking::SceneCollider;
-use scene::MeshData;
+use scene::{Layer, MeshData, ObjectTransform};
 
 const SCENE_VERTEX_SHADER: &str = include_str!("shaders/scene.vert");
 const SCENE_FRAGMENT_SHADER: &str = include_str!("shaders/scene.frag");
 
 const BACKGROUND_COLOR: [f32; 4] = [0.09, 0.12, 0.16, 1.0];
+const BUBBLE_COLOR: [f32; 4] = [0.84, 0.94, 1.0, 0.55];
 
 #[derive(Debug)]
 pub struct RenderError {
@@ -67,14 +74,14 @@ impl GpuMesh {
             }
         };
 
+        let mut mesh = Self {
+            vertex_array,
+            vertex_buffer,
+            vertex_count: 0,
+        };
         unsafe {
-            gl.bind_vertex_array(Some(vertex_array));
-            gl.bind_buffer(glow::ARRAY_BUFFER, Some(vertex_buffer));
-            gl.buffer_data_u8_slice(
-                glow::ARRAY_BUFFER,
-                f32_as_bytes(&data.vertices),
-                glow::STATIC_DRAW,
-            );
+            gl.bind_vertex_array(Some(mesh.vertex_array));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(mesh.vertex_buffer));
 
             let stride = 6 * size_of::<f32>() as i32;
             gl.enable_vertex_attrib_array(0);
@@ -88,16 +95,22 @@ impl GpuMesh {
                 stride,
                 3 * size_of::<f32>() as i32,
             );
-
-            gl.bind_buffer(glow::ARRAY_BUFFER, None);
-            gl.bind_vertex_array(None);
         }
+        unsafe { mesh.update(gl, data) };
+        Ok(mesh)
+    }
 
-        Ok(Self {
-            vertex_array,
-            vertex_buffer,
-            vertex_count: (data.vertices.len() / 6) as i32,
-        })
+    unsafe fn update(&mut self, gl: &glow::Context, data: &MeshData) {
+        unsafe {
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vertex_buffer));
+            gl.buffer_data_u8_slice(
+                glow::ARRAY_BUFFER,
+                f32_as_bytes(&data.vertices),
+                glow::DYNAMIC_DRAW,
+            );
+            gl.bind_buffer(glow::ARRAY_BUFFER, None);
+        }
+        self.vertex_count = (data.vertices.len() / 6) as i32;
     }
 
     unsafe fn draw(&self, gl: &glow::Context) {
@@ -119,12 +132,17 @@ struct SceneObject {
     id: Option<EquipmentId>,
     color: [f32; 4],
     mesh: GpuMesh,
+    layer: Layer,
+    center: Vec3,
+    transform: ObjectTransform,
 }
 
 struct Uniforms {
     view_proj: Option<glow::UniformLocation>,
+    model: Option<glow::UniformLocation>,
     color: Option<glow::UniformLocation>,
     selected: Option<glow::UniformLocation>,
+    unlit: Option<glow::UniformLocation>,
     camera_position: Option<glow::UniformLocation>,
 }
 
@@ -135,6 +153,14 @@ pub struct Renderer {
     camera: Camera,
     colliders: Vec<SceneCollider>,
     objects: Vec<SceneObject>,
+    bubble_mesh: GpuMesh,
+    bubbles: BubbleSystem,
+    config: ExperimentConfig,
+    bottle_pivot: Vec3,
+    flask_base: Vec3,
+    flask_liquid_index: Option<usize>,
+    beaker_liquid_index: Option<usize>,
+    last_flask_liquid_y: f32,
     framebuffer_size: (i32, i32),
     window_size: (i32, i32),
 }
@@ -173,8 +199,10 @@ impl Renderer {
         let program = unsafe { create_program(&gl) }?;
         let uniforms = Uniforms {
             view_proj: unsafe { gl.get_uniform_location(program, "u_view_proj") },
+            model: unsafe { gl.get_uniform_location(program, "u_model") },
             color: unsafe { gl.get_uniform_location(program, "u_color") },
             selected: unsafe { gl.get_uniform_location(program, "u_selected") },
+            unlit: unsafe { gl.get_uniform_location(program, "u_unlit") },
             camera_position: unsafe { gl.get_uniform_location(program, "u_camera_position") },
         };
 
@@ -186,6 +214,9 @@ impl Renderer {
                     id: data.id,
                     color: data.color,
                     mesh,
+                    layer: data.layer,
+                    center: data.center,
+                    transform: data.transform,
                 }),
                 Err(error) => {
                     unsafe {
@@ -199,6 +230,30 @@ impl Renderer {
             }
         }
 
+        let bubble_data = scene::build_bubble_mesh();
+        let bubble_mesh = match unsafe { GpuMesh::new(&gl, &bubble_data) } {
+            Ok(mesh) => mesh,
+            Err(error) => {
+                unsafe {
+                    for object in &objects {
+                        object.mesh.dispose(&gl);
+                    }
+                    gl.delete_program(program);
+                }
+                return Err(error);
+            }
+        };
+
+        let flask_liquid_index = objects.iter().position(|object| {
+            object.layer == Layer::Liquid && object.id == Some(EquipmentId::ReactionFlask)
+        });
+        let beaker_liquid_index = objects.iter().position(|object| {
+            object.layer == Layer::Liquid && object.id == Some(EquipmentId::LimewaterBeaker)
+        });
+        let last_flask_liquid_y = config
+            .flask_liquid_y_mm(config.flask_initial_liquid_ml)
+            .unwrap_or(14.0);
+
         unsafe {
             gl.enable(glow::DEPTH_TEST);
             gl.disable(glow::CULL_FACE);
@@ -211,6 +266,22 @@ impl Renderer {
             camera: Camera::from_config(config),
             colliders: scene::equipment_colliders(config),
             objects,
+            bubble_mesh,
+            bubbles: BubbleSystem::new(),
+            config: config.clone(),
+            bottle_pivot: Vec3::new(
+                config.reagent_bottle_base_mm[0],
+                config.reagent_bottle_base_mm[1],
+                config.reagent_bottle_base_mm[2],
+            ),
+            flask_base: Vec3::new(
+                config.flask_base_mm[0],
+                config.flask_base_mm[1],
+                config.flask_base_mm[2],
+            ),
+            flask_liquid_index,
+            beaker_liquid_index,
+            last_flask_liquid_y,
             framebuffer_size: (1, 1),
             window_size: (1, 1),
         })
@@ -246,7 +317,9 @@ impl Renderer {
         )
     }
 
-    pub fn render(&self, selected: Option<EquipmentId>) {
+    pub fn render(&mut self, snapshot: &ExperimentSnapshot, dt: f32) {
+        self.update_dynamic(snapshot, dt);
+
         unsafe {
             let width = self.framebuffer_size.0.max(1);
             let height = self.framebuffer_size.1.max(1);
@@ -265,28 +338,160 @@ impl Renderer {
             self.gl.use_program(Some(self.program));
             self.gl
                 .uniform_matrix_4_f32_slice(self.uniforms.view_proj.as_ref(), false, &view_proj);
-
             let eye = self.camera.eye();
             self.gl
                 .uniform_3_f32(self.uniforms.camera_position.as_ref(), eye.x, eye.y, eye.z);
 
+            let identity = Mat4::identity().to_array();
+            let bottle_model = Mat4::translation(self.bottle_pivot)
+                .multiply(Mat4::rotation_z(scene::bottle_pour_angle(
+                    snapshot.pour_progress,
+                )))
+                .multiply(Mat4::translation(-self.bottle_pivot))
+                .to_array();
+            let marble_model = Mat4::translation(self.flask_base)
+                .multiply(Mat4::scale(scene::marble_scale(snapshot.reaction_progress)))
+                .multiply(Mat4::translation(-self.flask_base))
+                .to_array();
+            let model_for = |transform| match transform {
+                ObjectTransform::Static => identity,
+                ObjectTransform::Bottle => bottle_model,
+                ObjectTransform::Marble => marble_model,
+            };
+            let selected = snapshot.selected_equipment;
+
+            self.gl.disable(glow::BLEND);
+            self.gl.depth_mask(true);
             for object in &self.objects {
-                let is_selected = object.id.is_some() && object.id == selected;
-                self.gl.uniform_4_f32(
-                    self.uniforms.color.as_ref(),
-                    object.color[0],
-                    object.color[1],
-                    object.color[2],
-                    object.color[3],
-                );
-                self.gl.uniform_1_f32(
-                    self.uniforms.selected.as_ref(),
-                    if is_selected { 1.0 } else { 0.0 },
-                );
-                object.mesh.draw(&self.gl);
+                if object.layer != Layer::Opaque {
+                    continue;
+                }
+                self.draw_object(object, model_for(object.transform), selected, false);
             }
 
+            self.gl.enable(glow::BLEND);
+            self.gl
+                .blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+            self.gl.depth_mask(false);
+
+            for index in self.sorted_indices(Layer::Shadow) {
+                let object = &self.objects[index];
+                self.draw_object(object, identity, selected, true);
+            }
+            for index in self.sorted_indices(Layer::Liquid) {
+                let object = &self.objects[index];
+                self.draw_object(object, identity, selected, false);
+            }
+            self.draw_bubbles();
+            for index in self.sorted_indices(Layer::Glass) {
+                let object = &self.objects[index];
+                self.draw_object(object, identity, selected, false);
+            }
+
+            self.gl.depth_mask(true);
+            self.gl.disable(glow::BLEND);
             self.gl.bind_vertex_array(None);
+        }
+    }
+
+    fn update_dynamic(&mut self, snapshot: &ExperimentSnapshot, dt: f32) {
+        if let Some(index) = self.flask_liquid_index {
+            let level = snapshot.flask_liquid_y_mm;
+            if (level - self.last_flask_liquid_y).abs() > 0.01 {
+                let mesh = scene::build_flask_liquid(&self.config, level);
+                let gl = &self.gl;
+                let object = &mut self.objects[index];
+                unsafe { object.mesh.update(gl, &mesh) };
+                object.center.y = (self.flask_base.y + level) * 0.5;
+                self.last_flask_liquid_y = level;
+            }
+        }
+        if let Some(index) = self.beaker_liquid_index {
+            self.objects[index].color = scene::limewater_color(snapshot.limewater_turbidity);
+        }
+        self.bubbles.update(
+            dt,
+            snapshot.gas_active,
+            &self.config,
+            snapshot.flask_liquid_y_mm,
+        );
+    }
+
+    fn sorted_indices(&self, layer: Layer) -> Vec<usize> {
+        let eye = self.camera.eye();
+        let mut indices: Vec<usize> = self
+            .objects
+            .iter()
+            .enumerate()
+            .filter(|(_, object)| object.layer == layer)
+            .map(|(index, _)| index)
+            .collect();
+        indices.sort_by(|left, right| {
+            let left_distance = (self.objects[*left].center - eye).length();
+            let right_distance = (self.objects[*right].center - eye).length();
+            right_distance
+                .partial_cmp(&left_distance)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        indices
+    }
+
+    unsafe fn draw_object(
+        &self,
+        object: &SceneObject,
+        model: [f32; 16],
+        selected: Option<EquipmentId>,
+        unlit: bool,
+    ) {
+        unsafe {
+            self.gl
+                .uniform_matrix_4_f32_slice(self.uniforms.model.as_ref(), false, &model);
+            self.gl.uniform_4_f32(
+                self.uniforms.color.as_ref(),
+                object.color[0],
+                object.color[1],
+                object.color[2],
+                object.color[3],
+            );
+            let is_selected = object.id.is_some() && object.id == selected;
+            self.gl.uniform_1_f32(
+                self.uniforms.selected.as_ref(),
+                if is_selected { 1.0 } else { 0.0 },
+            );
+            self.gl
+                .uniform_1_f32(self.uniforms.unlit.as_ref(), if unlit { 1.0 } else { 0.0 });
+            object.mesh.draw(&self.gl);
+        }
+    }
+
+    unsafe fn draw_bubbles(&self) {
+        let eye = self.camera.eye();
+        let mut bubbles: Vec<_> = self.bubbles.bubbles().iter().collect();
+        bubbles.sort_by(|left, right| {
+            let left_distance = (left.position - eye).length();
+            let right_distance = (right.position - eye).length();
+            right_distance
+                .partial_cmp(&left_distance)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        for bubble in bubbles {
+            let model = Mat4::translation(bubble.position)
+                .multiply(Mat4::scale(bubble.radius))
+                .to_array();
+            unsafe {
+                self.gl
+                    .uniform_matrix_4_f32_slice(self.uniforms.model.as_ref(), false, &model);
+                self.gl.uniform_4_f32(
+                    self.uniforms.color.as_ref(),
+                    BUBBLE_COLOR[0],
+                    BUBBLE_COLOR[1],
+                    BUBBLE_COLOR[2],
+                    BUBBLE_COLOR[3],
+                );
+                self.gl.uniform_1_f32(self.uniforms.selected.as_ref(), 0.0);
+                self.gl.uniform_1_f32(self.uniforms.unlit.as_ref(), 0.0);
+                self.bubble_mesh.draw(&self.gl);
+            }
         }
     }
 }
@@ -298,6 +503,7 @@ impl Drop for Renderer {
             for object in &self.objects {
                 object.mesh.dispose(&self.gl);
             }
+            self.bubble_mesh.dispose(&self.gl);
         }
     }
 }
