@@ -30,7 +30,7 @@ use glow::HasContext as _;
 use bubbles::BubbleSystem;
 use camera::Camera;
 use math::{Mat4, Vec3};
-use picking::SceneCollider;
+use picking::{Collider, SceneCollider};
 use scene::{Layer, MeshData, ObjectTransform};
 
 const SCENE_VERTEX_SHADER: &str = include_str!("shaders/scene.vert");
@@ -236,6 +236,11 @@ pub struct Renderer {
     bubbles: BubbleSystem,
     config: ExperimentConfig,
     bottle_mouth: Vec3,
+    bottle_base: Vec3,
+    bottle_radius: f32,
+    current_bottle_transform: Mat4,
+    current_pouring: bool,
+    current_pour_progress: f32,
     funnel_mouth: Vec3,
     cap_center: Vec3,
     cap_table_position: Vec3,
@@ -377,7 +382,10 @@ impl Renderer {
             particle_gpu,
             particles: ParticleSystem::new(),
             camera: Camera::from_config(config),
-            colliders: scene::equipment_colliders(config),
+            colliders: scene::equipment_colliders(config)
+                .into_iter()
+                .filter(|collider| collider.id != EquipmentId::ReagentBottle)
+                .collect(),
             objects,
             bubble_mesh,
             bubbles: BubbleSystem::new(),
@@ -387,6 +395,15 @@ impl Renderer {
                 config.reagent_bottle_base_mm[1] + config.reagent_bottle_height_mm,
                 config.reagent_bottle_base_mm[2],
             ),
+            bottle_base: Vec3::new(
+                config.reagent_bottle_base_mm[0],
+                config.reagent_bottle_base_mm[1],
+                config.reagent_bottle_base_mm[2],
+            ),
+            bottle_radius: config.reagent_bottle_diameter_mm * 0.5,
+            current_bottle_transform: Mat4::identity(),
+            current_pouring: false,
+            current_pour_progress: 0.0,
             funnel_mouth: Vec3::new(
                 config.funnel_mouth_mm[0],
                 config.funnel_mouth_mm[1],
@@ -435,13 +452,37 @@ impl Renderer {
     /// Returns the equipment under a window-space cursor position, using the
     /// current camera and the current framebuffer/window sizes.
     pub fn pick_equipment(&self, x: f64, y: f64) -> Option<EquipmentId> {
+        let mut colliders = self.colliders.clone();
+        let base = self
+            .current_bottle_transform
+            .transform_point(self.bottle_base);
+        let mouth = self
+            .current_bottle_transform
+            .transform_point(self.bottle_mouth);
+        colliders.push(SceneCollider {
+            id: EquipmentId::ReagentBottle,
+            collider: Collider::Capsule {
+                a: Vec3::new(base[0], base[1], base[2]),
+                b: Vec3::new(mouth[0], mouth[1], mouth[2]),
+                radius: self.bottle_radius,
+            },
+        });
+        if self.current_pouring && self.current_pour_progress > 0.05 {
+            colliders.push(SceneCollider {
+                id: EquipmentId::ReagentBottle,
+                collider: Collider::Sphere {
+                    center: self.cap_table_position,
+                    radius: 12.0,
+                },
+            });
+        }
         picking::pick(
             &self.camera,
             self.framebuffer_size,
             self.window_size,
             x,
             y,
-            &self.colliders,
+            &colliders,
         )
     }
 
@@ -471,18 +512,15 @@ impl Renderer {
                 .uniform_3_f32(self.uniforms.camera_position.as_ref(), eye.x, eye.y, eye.z);
 
             let identity = Mat4::identity().to_array();
-            let pouring = snapshot.stage == ExperimentStage::Pouring;
-            let bottle_progress = if pouring { snapshot.pour_progress } else { 0.0 };
-            let bottle_transform =
-                scene::bottle_pour_transform(bottle_progress, self.bottle_mouth, self.funnel_mouth);
-            let bottle_model = bottle_transform.to_array();
-            let cap_on_bottle = bottle_transform
+            let bottle_model = self.current_bottle_transform.to_array();
+            let cap_on_bottle = self
+                .current_bottle_transform
                 .multiply(Mat4::translation(self.cap_center))
                 .to_array();
             let cap_on_table = Mat4::translation(self.cap_table_position)
                 .multiply(Mat4::rotation_x(std::f32::consts::PI))
                 .to_array();
-            let cap_model = if pouring && snapshot.pour_progress > 0.05 {
+            let cap_model = if self.current_pouring && self.current_pour_progress > 0.05 {
                 cap_on_table
             } else {
                 cap_on_bottle
@@ -505,11 +543,7 @@ impl Renderer {
                 if object.layer != Layer::Opaque {
                     continue;
                 }
-                let detached_cap = matches!(object.transform, ObjectTransform::BottleCap)
-                    && pouring
-                    && snapshot.pour_progress > 0.05;
-                let object_selected = if detached_cap { None } else { selected };
-                self.draw_object(object, model_for(object.transform), object_selected, false);
+                self.draw_object(object, model_for(object.transform), selected, false);
             }
 
             self.gl.enable(glow::BLEND);
@@ -565,6 +599,13 @@ impl Renderer {
     }
 
     fn update_dynamic(&mut self, snapshot: &ExperimentSnapshot, dt: f32) {
+        let pouring = snapshot.stage == ExperimentStage::Pouring;
+        let bottle_progress = if pouring { snapshot.pour_progress } else { 0.0 };
+        self.current_bottle_transform =
+            scene::bottle_pour_transform(bottle_progress, self.bottle_mouth, self.funnel_mouth);
+        self.current_pouring = pouring;
+        self.current_pour_progress = snapshot.pour_progress;
+
         if let Some(index) = self.flask_liquid_index {
             let level = snapshot.flask_liquid_y_mm;
             if (level - self.last_flask_liquid_y).abs() > 0.01 {
@@ -589,15 +630,10 @@ impl Renderer {
         if snapshot.stage == ExperimentStage::AwaitReagent {
             self.particles.reset();
         } else {
-            let bottle_progress = if snapshot.stage == ExperimentStage::Pouring {
-                snapshot.pour_progress
-            } else {
-                0.0
-            };
-            let bottle_model =
-                scene::bottle_pour_transform(bottle_progress, self.bottle_mouth, self.funnel_mouth);
-            let mouth = bottle_model.transform_point(self.bottle_mouth);
-            let rate = if snapshot.stage == ExperimentStage::Pouring {
+            let mouth = self
+                .current_bottle_transform
+                .transform_point(self.bottle_mouth);
+            let rate = if pouring {
                 DEFAULT_RATE_PER_SECOND
             } else {
                 0.0
