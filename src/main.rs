@@ -2,8 +2,10 @@ mod render;
 
 use std::io;
 
-use computer_graphics_co2_lab::experiment::{EquipmentId, Experiment, ExperimentConfig};
+use computer_graphics_co2_lab::experiment::{Experiment, ExperimentConfig, ExperimentSnapshot};
 use glfw::{Action, Context as _, Key, MouseButton, OpenGlProfileHint, WindowHint};
+
+use render::demo;
 
 const WINDOW_WIDTH: u32 = 1280;
 const WINDOW_HEIGHT: u32 = 720;
@@ -42,12 +44,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     glfw.set_swap_interval(glfw::SwapInterval::Sync(1));
 
     let experiment = Experiment::new(ExperimentConfig::default())?;
-    let snapshot = experiment.snapshot();
+    let mut snapshot = experiment.snapshot();
+    print_snapshot(&snapshot);
     println!(
-        "Initial stage: {:?}; flask liquid: {:.1} mL at {:.1} mm",
-        snapshot.stage, snapshot.flask_liquid_ml, snapshot.flask_liquid_y_mm
+        "Controls: left-drag orbit, scroll zoom, left-click pick, 1 initial, 2 pouring, 3 reacting, 4 completed, 5 failed, 6 reset, Esc quit."
     );
-    println!("Controls: left-drag to orbit, scroll to zoom, left-click to pick, Esc to quit.");
 
     // SAFETY: `window.make_current()` established the context that the
     // renderer uses, and `renderer` is declared after `window` so it is
@@ -69,11 +70,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut window_size = window.get_size();
     renderer.resize(framebuffer_size, window_size);
 
-    let mut selected: Option<EquipmentId> = None;
-    let mut last_selected: Option<EquipmentId> = None;
     let mut left_button_down = false;
     let mut drag_distance = 0.0;
     let mut last_cursor = window.get_cursor_pos();
+    let mut last_title_state = (snapshot.stage, snapshot.selected_equipment);
+    let mut last_time = glfw.get_time();
 
     while !window.should_close() {
         glfw.poll_events();
@@ -81,6 +82,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             match event {
                 glfw::WindowEvent::Key(Key::Escape, _, Action::Press, _)
                 | glfw::WindowEvent::Close => window.set_should_close(true),
+                glfw::WindowEvent::Key(Key::Num1, _, Action::Press, _) => {
+                    snapshot = demo::initial(experiment.config());
+                    print_snapshot(&snapshot);
+                }
+                glfw::WindowEvent::Key(Key::Num2, _, Action::Press, _) => {
+                    snapshot = demo::pouring(experiment.config(), 0.5);
+                    print_snapshot(&snapshot);
+                }
+                glfw::WindowEvent::Key(Key::Num3, _, Action::Press, _) => {
+                    snapshot = demo::reacting(experiment.config(), 0.5);
+                    print_snapshot(&snapshot);
+                }
+                glfw::WindowEvent::Key(Key::Num4, _, Action::Press, _) => {
+                    snapshot = demo::completed(experiment.config());
+                    print_snapshot(&snapshot);
+                }
+                glfw::WindowEvent::Key(Key::Num5, _, Action::Press, _) => {
+                    snapshot = demo::failed(experiment.config());
+                    print_snapshot(&snapshot);
+                }
+                glfw::WindowEvent::Key(Key::Num6, _, Action::Press, _) => {
+                    snapshot = demo::reset(experiment.config());
+                    print_snapshot(&snapshot);
+                }
                 glfw::WindowEvent::MouseButton(MouseButton::Left, Action::Press, _) => {
                     left_button_down = true;
                     drag_distance = 0.0;
@@ -90,8 +115,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     if left_button_down && drag_distance <= CLICK_DRAG_THRESHOLD {
                         // 右栏接入后，这里先判断光标是否在场景视口内，再调用 pick_equipment。
                         let (x, y) = window.get_cursor_pos();
-                        selected = renderer.pick_equipment(x, y);
-                        println!("Selected: {selected:?}");
+                        snapshot.selected_equipment = renderer.pick_equipment(x, y);
+                        println!("Selected: {:?}", snapshot.selected_equipment);
                     }
                     left_button_down = false;
                 }
@@ -113,12 +138,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             break;
         }
 
-        if selected != last_selected {
-            let suffix = selected
+        let title_state = (snapshot.stage, snapshot.selected_equipment);
+        if title_state != last_title_state {
+            let selection = snapshot
+                .selected_equipment
                 .map(|equipment| format!(" - {equipment:?}"))
                 .unwrap_or_default();
-            window.set_title(&format!("{WINDOW_TITLE}{suffix}"));
-            last_selected = selected;
+            window.set_title(&format!("{WINDOW_TITLE} - {:?}{selection}", snapshot.stage));
+            last_title_state = title_state;
         }
 
         let current_framebuffer = window.get_framebuffer_size();
@@ -135,9 +162,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             continue;
         }
 
-        renderer.render(selected);
+        let now = glfw.get_time();
+        let dt = (now - last_time).clamp(0.0, 0.1) as f32;
+        last_time = now;
+
+        renderer.render(&snapshot, dt);
         window.swap_buffers();
     }
 
     Ok(())
+}
+
+fn print_snapshot(snapshot: &ExperimentSnapshot) {
+    println!(
+        "Stage: {:?}; flask liquid: {:.1} mL at {:.1} mm; turbidity: {:.2}; gas: {}",
+        snapshot.stage,
+        snapshot.flask_liquid_ml,
+        snapshot.flask_liquid_y_mm,
+        snapshot.limewater_turbidity,
+        snapshot.gas_active
+    );
 }
