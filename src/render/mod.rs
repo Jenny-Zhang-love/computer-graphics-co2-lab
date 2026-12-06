@@ -37,9 +37,47 @@ const SCENE_VERTEX_SHADER: &str = include_str!("shaders/scene.vert");
 const SCENE_FRAGMENT_SHADER: &str = include_str!("shaders/scene.frag");
 const PARTICLE_VERTEX_SHADER: &str = include_str!("shaders/particles.vert");
 const PARTICLE_FRAGMENT_SHADER: &str = include_str!("shaders/particles.frag");
+const BACKGROUND_VERTEX_SHADER: &str = include_str!("shaders/background.vert");
+const BACKGROUND_FRAGMENT_SHADER: &str = include_str!("shaders/background.frag");
+const LABEL_VERTEX_SHADER: &str = include_str!("shaders/label.vert");
+const LABEL_FRAGMENT_SHADER: &str = include_str!("shaders/label.frag");
+const LABEL_TEXTURE_BYTES: &[u8] = include_bytes!("../../assets/reagent_label.ppm");
 
-const BACKGROUND_COLOR: [f32; 4] = [0.09, 0.12, 0.16, 1.0];
+const BACKGROUND_COLOR: [f32; 4] = [0.37, 0.43, 0.49, 1.0];
 const BUBBLE_COLOR: [f32; 4] = [0.84, 0.94, 1.0, 0.55];
+
+#[derive(Clone, Copy)]
+struct Material {
+    fresnel: f32,
+    reflectivity: f32,
+    specular: f32,
+    alpha_edge: f32,
+}
+
+const OPAQUE_MATERIAL: Material = Material {
+    fresnel: 0.0,
+    reflectivity: 0.0,
+    specular: 0.18,
+    alpha_edge: 0.0,
+};
+const GLASS_MATERIAL: Material = Material {
+    fresnel: 1.0,
+    reflectivity: 1.10,
+    specular: 1.0,
+    alpha_edge: 0.40,
+};
+const LIQUID_MATERIAL: Material = Material {
+    fresnel: 0.45,
+    reflectivity: 0.12,
+    specular: 0.50,
+    alpha_edge: 0.10,
+};
+const BUBBLE_MATERIAL: Material = Material {
+    fresnel: 1.0,
+    reflectivity: 0.25,
+    specular: 0.60,
+    alpha_edge: 0.20,
+};
 
 #[derive(Debug)]
 pub struct RenderError {
@@ -203,6 +241,103 @@ impl ParticleGpu {
     }
 }
 
+struct LabelGpu {
+    vertex_array: glow::VertexArray,
+    vertex_buffer: glow::Buffer,
+    count: i32,
+}
+
+impl LabelGpu {
+    fn new(gl: &glow::Context, config: &ExperimentConfig) -> Result<Self, RenderError> {
+        let [base_x, base_y, base_z] = config.reagent_bottle_base_mm;
+        let radius = config.reagent_bottle_diameter_mm * 0.5 * 1.02;
+        let height = config.reagent_bottle_height_mm;
+        let bottom = base_y + height * 0.30;
+        let top = base_y + height * 0.52;
+        let start_angle = -0.78_f32;
+        let end_angle = 0.78_f32;
+        let segments = 24_u32;
+        let mut data = Vec::with_capacity((segments * 6 * 5) as usize);
+
+        for index in 0..segments {
+            let t0 = index as f32 / segments as f32;
+            let t1 = (index + 1) as f32 / segments as f32;
+            let a0 = start_angle + (end_angle - start_angle) * t0;
+            let a1 = start_angle + (end_angle - start_angle) * t1;
+            let (sin0, cos0) = a0.sin_cos();
+            let (sin1, cos1) = a1.sin_cos();
+            let x0 = base_x + radius * sin0;
+            let z0 = base_z + radius * cos0;
+            let x1 = base_x + radius * sin1;
+            let z1 = base_z + radius * cos1;
+            let mut vertex = |x: f32, y: f32, z: f32, u: f32, v: f32| {
+                data.extend_from_slice(&[x, y, z, u, v]);
+            };
+            vertex(x0, bottom, z0, t0, 1.0);
+            vertex(x0, top, z0, t0, 0.0);
+            vertex(x1, top, z1, t1, 0.0);
+            vertex(x0, bottom, z0, t0, 1.0);
+            vertex(x1, top, z1, t1, 0.0);
+            vertex(x1, bottom, z1, t1, 1.0);
+        }
+
+        let vertex_array = unsafe {
+            gl.create_vertex_array()
+                .map_err(|error| RenderError::new(format!("failed to create label VAO: {error}")))?
+        };
+        let vertex_buffer = match unsafe { gl.create_buffer() } {
+            Ok(buffer) => buffer,
+            Err(error) => {
+                unsafe { gl.delete_vertex_array(vertex_array) };
+                return Err(RenderError::new(format!(
+                    "failed to create label VBO: {error}"
+                )));
+            }
+        };
+
+        unsafe {
+            gl.bind_vertex_array(Some(vertex_array));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(vertex_buffer));
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, f32_as_bytes(&data), glow::STATIC_DRAW);
+            let stride = 5 * size_of::<f32>() as i32;
+            gl.enable_vertex_attrib_array(0);
+            gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, stride, 0);
+            gl.enable_vertex_attrib_array(1);
+            gl.vertex_attrib_pointer_f32(
+                1,
+                2,
+                glow::FLOAT,
+                false,
+                stride,
+                3 * size_of::<f32>() as i32,
+            );
+            gl.bind_buffer(glow::ARRAY_BUFFER, None);
+            gl.bind_vertex_array(None);
+        }
+
+        Ok(Self {
+            vertex_array,
+            vertex_buffer,
+            count: (segments * 6) as i32,
+        })
+    }
+
+    unsafe fn draw(&self, gl: &glow::Context) {
+        unsafe {
+            gl.bind_vertex_array(Some(self.vertex_array));
+            gl.draw_arrays(glow::TRIANGLES, 0, self.count);
+            gl.bind_vertex_array(None);
+        }
+    }
+
+    unsafe fn dispose(&self, gl: &glow::Context) {
+        unsafe {
+            gl.delete_buffer(self.vertex_buffer);
+            gl.delete_vertex_array(self.vertex_array);
+        }
+    }
+}
+
 struct SceneObject {
     id: Option<EquipmentId>,
     color: [f32; 4],
@@ -218,6 +353,10 @@ struct Uniforms {
     color: Option<glow::UniformLocation>,
     selected: Option<glow::UniformLocation>,
     unlit: Option<glow::UniformLocation>,
+    fresnel: Option<glow::UniformLocation>,
+    reflectivity: Option<glow::UniformLocation>,
+    specular: Option<glow::UniformLocation>,
+    alpha_edge: Option<glow::UniformLocation>,
     camera_position: Option<glow::UniformLocation>,
 }
 
@@ -229,6 +368,15 @@ pub struct Renderer {
     particle_view_proj: Option<glow::UniformLocation>,
     particle_gpu: ParticleGpu,
     particles: ParticleSystem,
+    background_program: glow::Program,
+    background_aspect: Option<glow::UniformLocation>,
+    background_vao: glow::VertexArray,
+    label_program: glow::Program,
+    label_view_proj: Option<glow::UniformLocation>,
+    label_model: Option<glow::UniformLocation>,
+    label_texture_uniform: Option<glow::UniformLocation>,
+    label_texture: glow::Texture,
+    label_mesh: LabelGpu,
     camera: Camera,
     colliders: Vec<SceneCollider>,
     objects: Vec<SceneObject>,
@@ -290,6 +438,10 @@ impl Renderer {
             color: unsafe { gl.get_uniform_location(program, "u_color") },
             selected: unsafe { gl.get_uniform_location(program, "u_selected") },
             unlit: unsafe { gl.get_uniform_location(program, "u_unlit") },
+            fresnel: unsafe { gl.get_uniform_location(program, "u_fresnel") },
+            reflectivity: unsafe { gl.get_uniform_location(program, "u_reflectivity") },
+            specular: unsafe { gl.get_uniform_location(program, "u_specular") },
+            alpha_edge: unsafe { gl.get_uniform_location(program, "u_alpha_edge") },
             camera_position: unsafe { gl.get_uniform_location(program, "u_camera_position") },
         };
 
@@ -315,6 +467,35 @@ impl Renderer {
             }
         };
 
+        let background_program = match unsafe {
+            create_program(&gl, BACKGROUND_VERTEX_SHADER, BACKGROUND_FRAGMENT_SHADER)
+        } {
+            Ok(program) => program,
+            Err(error) => {
+                unsafe {
+                    particle_gpu.dispose(&gl);
+                    gl.delete_program(particle_program);
+                    gl.delete_program(program);
+                }
+                return Err(error);
+            }
+        };
+        let background_aspect = unsafe { gl.get_uniform_location(background_program, "u_aspect") };
+        let background_vao = match unsafe { gl.create_vertex_array() } {
+            Ok(vao) => vao,
+            Err(error) => {
+                unsafe {
+                    gl.delete_program(background_program);
+                    particle_gpu.dispose(&gl);
+                    gl.delete_program(particle_program);
+                    gl.delete_program(program);
+                }
+                return Err(RenderError::new(format!(
+                    "failed to create background VAO: {error}"
+                )));
+            }
+        };
+
         let scene_data = scene::build_scene(config);
         let mut objects = Vec::with_capacity(scene_data.len());
         for data in scene_data {
@@ -333,6 +514,8 @@ impl Renderer {
                             object.mesh.dispose(&gl);
                         }
                         particle_gpu.dispose(&gl);
+                        gl.delete_vertex_array(background_vao);
+                        gl.delete_program(background_program);
                         gl.delete_program(particle_program);
                         gl.delete_program(program);
                     }
@@ -350,6 +533,64 @@ impl Renderer {
                         object.mesh.dispose(&gl);
                     }
                     particle_gpu.dispose(&gl);
+                    gl.delete_vertex_array(background_vao);
+                    gl.delete_program(background_program);
+                    gl.delete_program(particle_program);
+                    gl.delete_program(program);
+                }
+                return Err(error);
+            }
+        };
+
+        let label_program =
+            match unsafe { create_program(&gl, LABEL_VERTEX_SHADER, LABEL_FRAGMENT_SHADER) } {
+                Ok(program) => program,
+                Err(error) => {
+                    unsafe {
+                        for object in &objects {
+                            object.mesh.dispose(&gl);
+                        }
+                        particle_gpu.dispose(&gl);
+                        gl.delete_vertex_array(background_vao);
+                        gl.delete_program(background_program);
+                        gl.delete_program(particle_program);
+                        gl.delete_program(program);
+                    }
+                    return Err(error);
+                }
+            };
+        let label_view_proj = unsafe { gl.get_uniform_location(label_program, "u_view_proj") };
+        let label_model = unsafe { gl.get_uniform_location(label_program, "u_model") };
+        let label_texture_uniform = unsafe { gl.get_uniform_location(label_program, "u_texture") };
+        let label_texture = match load_label_texture(&gl) {
+            Ok(texture) => texture,
+            Err(error) => {
+                unsafe {
+                    gl.delete_program(label_program);
+                    for object in &objects {
+                        object.mesh.dispose(&gl);
+                    }
+                    particle_gpu.dispose(&gl);
+                    gl.delete_vertex_array(background_vao);
+                    gl.delete_program(background_program);
+                    gl.delete_program(particle_program);
+                    gl.delete_program(program);
+                }
+                return Err(error);
+            }
+        };
+        let label_mesh = match LabelGpu::new(&gl, config) {
+            Ok(mesh) => mesh,
+            Err(error) => {
+                unsafe {
+                    gl.delete_texture(label_texture);
+                    gl.delete_program(label_program);
+                    for object in &objects {
+                        object.mesh.dispose(&gl);
+                    }
+                    particle_gpu.dispose(&gl);
+                    gl.delete_vertex_array(background_vao);
+                    gl.delete_program(background_program);
                     gl.delete_program(particle_program);
                     gl.delete_program(program);
                 }
@@ -381,6 +622,15 @@ impl Renderer {
             particle_view_proj,
             particle_gpu,
             particles: ParticleSystem::new(),
+            background_program,
+            background_aspect,
+            background_vao,
+            label_program,
+            label_view_proj,
+            label_model,
+            label_texture_uniform,
+            label_texture,
+            label_mesh,
             camera: Camera::from_config(config),
             colliders: scene::equipment_colliders(config)
                 .into_iter()
@@ -503,6 +753,19 @@ impl Renderer {
                 .clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT);
 
             let aspect = width as f32 / height as f32;
+
+            self.gl.disable(glow::DEPTH_TEST);
+            self.gl.depth_mask(false);
+            self.gl.disable(glow::BLEND);
+            self.gl.use_program(Some(self.background_program));
+            self.gl
+                .uniform_1_f32(self.background_aspect.as_ref(), aspect);
+            self.gl.bind_vertex_array(Some(self.background_vao));
+            self.gl.draw_arrays(glow::TRIANGLES, 0, 3);
+            self.gl.bind_vertex_array(None);
+            self.gl.depth_mask(true);
+            self.gl.enable(glow::DEPTH_TEST);
+
             let view_proj = self.camera.view_proj(aspect).to_array();
             self.gl.use_program(Some(self.program));
             self.gl
@@ -545,6 +808,8 @@ impl Renderer {
                 }
                 self.draw_object(object, model_for(object.transform), selected, false);
             }
+            self.draw_label(&view_proj);
+            self.gl.use_program(Some(self.program));
 
             self.gl.enable(glow::BLEND);
             self.gl
@@ -666,6 +931,24 @@ impl Renderer {
         indices
     }
 
+    unsafe fn draw_label(&self, view_proj: &[f32; 16]) {
+        let model = self.current_bottle_transform.to_array();
+        unsafe {
+            self.gl.use_program(Some(self.label_program));
+            self.gl
+                .uniform_matrix_4_f32_slice(self.label_view_proj.as_ref(), false, view_proj);
+            self.gl
+                .uniform_matrix_4_f32_slice(self.label_model.as_ref(), false, &model);
+            self.gl.active_texture(glow::TEXTURE0);
+            self.gl
+                .bind_texture(glow::TEXTURE_2D, Some(self.label_texture));
+            self.gl
+                .uniform_1_i32(self.label_texture_uniform.as_ref(), 0);
+            self.label_mesh.draw(&self.gl);
+            self.gl.bind_texture(glow::TEXTURE_2D, None);
+        }
+    }
+
     unsafe fn draw_object(
         &self,
         object: &SceneObject,
@@ -690,6 +973,19 @@ impl Renderer {
             );
             self.gl
                 .uniform_1_f32(self.uniforms.unlit.as_ref(), if unlit { 1.0 } else { 0.0 });
+            let material = match object.layer {
+                Layer::Glass => GLASS_MATERIAL,
+                Layer::Liquid => LIQUID_MATERIAL,
+                _ => OPAQUE_MATERIAL,
+            };
+            self.gl
+                .uniform_1_f32(self.uniforms.fresnel.as_ref(), material.fresnel);
+            self.gl
+                .uniform_1_f32(self.uniforms.reflectivity.as_ref(), material.reflectivity);
+            self.gl
+                .uniform_1_f32(self.uniforms.specular.as_ref(), material.specular);
+            self.gl
+                .uniform_1_f32(self.uniforms.alpha_edge.as_ref(), material.alpha_edge);
             object.mesh.draw(&self.gl);
         }
     }
@@ -720,6 +1016,18 @@ impl Renderer {
                 );
                 self.gl.uniform_1_f32(self.uniforms.selected.as_ref(), 0.0);
                 self.gl.uniform_1_f32(self.uniforms.unlit.as_ref(), 0.0);
+                self.gl
+                    .uniform_1_f32(self.uniforms.fresnel.as_ref(), BUBBLE_MATERIAL.fresnel);
+                self.gl.uniform_1_f32(
+                    self.uniforms.reflectivity.as_ref(),
+                    BUBBLE_MATERIAL.reflectivity,
+                );
+                self.gl
+                    .uniform_1_f32(self.uniforms.specular.as_ref(), BUBBLE_MATERIAL.specular);
+                self.gl.uniform_1_f32(
+                    self.uniforms.alpha_edge.as_ref(),
+                    BUBBLE_MATERIAL.alpha_edge,
+                );
                 self.bubble_mesh.draw(&self.gl);
             }
         }
@@ -729,6 +1037,11 @@ impl Renderer {
 impl Drop for Renderer {
     fn drop(&mut self) {
         unsafe {
+            self.gl.delete_program(self.background_program);
+            self.gl.delete_vertex_array(self.background_vao);
+            self.gl.delete_texture(self.label_texture);
+            self.gl.delete_program(self.label_program);
+            self.label_mesh.dispose(&self.gl);
             self.gl.delete_program(self.particle_program);
             self.gl.delete_program(self.program);
             for object in &self.objects {
@@ -822,4 +1135,106 @@ fn f32_as_bytes(values: &[f32]) -> &[u8] {
     // SAFETY: `f32` has no padding and every byte of an initialized `f32` may
     // be read as `u8`; the returned slice borrows `values`.
     unsafe { std::slice::from_raw_parts(values.as_ptr().cast(), size_of::<f32>() * values.len()) }
+}
+
+fn decode_ppm(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), RenderError> {
+    let mut position = 0;
+    let token = |position: &mut usize| -> Result<String, RenderError> {
+        while *position < bytes.len() && bytes[*position].is_ascii_whitespace() {
+            *position += 1;
+        }
+        if *position < bytes.len() && bytes[*position] == b'#' {
+            while *position < bytes.len() && bytes[*position] != b'\n' {
+                *position += 1;
+            }
+            while *position < bytes.len() && bytes[*position].is_ascii_whitespace() {
+                *position += 1;
+            }
+        }
+        let start = *position;
+        while *position < bytes.len() && !bytes[*position].is_ascii_whitespace() {
+            *position += 1;
+        }
+        if start == *position {
+            return Err(RenderError::new("unexpected end of PPM header"));
+        }
+        std::str::from_utf8(&bytes[start..*position])
+            .map(str::to_owned)
+            .map_err(|error| RenderError::new(format!("invalid PPM header: {error}")))
+    };
+
+    let magic = token(&mut position)?;
+    if magic != "P6" {
+        return Err(RenderError::new("label texture must be a binary PPM (P6)"));
+    }
+    let width = token(&mut position)?
+        .parse::<u32>()
+        .map_err(|error| RenderError::new(format!("invalid PPM width: {error}")))?;
+    let height = token(&mut position)?
+        .parse::<u32>()
+        .map_err(|error| RenderError::new(format!("invalid PPM height: {error}")))?;
+    let max_value = token(&mut position)?
+        .parse::<u32>()
+        .map_err(|error| RenderError::new(format!("invalid PPM max value: {error}")))?;
+    if max_value != 255 {
+        return Err(RenderError::new("label texture must use 8-bit PPM data"));
+    }
+    if position >= bytes.len() {
+        return Err(RenderError::new("missing PPM pixel data"));
+    }
+    let data_start = position + 1;
+    let expected = (width as usize)
+        .saturating_mul(height as usize)
+        .saturating_mul(3);
+    if bytes.len() < data_start + expected {
+        return Err(RenderError::new("truncated PPM pixel data"));
+    }
+    Ok((
+        width,
+        height,
+        bytes[data_start..data_start + expected].to_vec(),
+    ))
+}
+
+fn load_label_texture(gl: &glow::Context) -> Result<glow::Texture, RenderError> {
+    let (width, height, pixels) = decode_ppm(LABEL_TEXTURE_BYTES)?;
+    let texture = unsafe { gl.create_texture() }
+        .map_err(|error| RenderError::new(format!("failed to create label texture: {error}")))?;
+    unsafe {
+        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+        gl.tex_image_2d(
+            glow::TEXTURE_2D,
+            0,
+            glow::RGB8 as i32,
+            width as i32,
+            height as i32,
+            0,
+            glow::RGB,
+            glow::UNSIGNED_BYTE,
+            glow::PixelUnpackData::Slice(Some(&pixels)),
+        );
+        gl.tex_parameter_i32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_MIN_FILTER,
+            glow::LINEAR as i32,
+        );
+        gl.tex_parameter_i32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_MAG_FILTER,
+            glow::LINEAR as i32,
+        );
+        gl.tex_parameter_i32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_WRAP_S,
+            glow::CLAMP_TO_EDGE as i32,
+        );
+        gl.tex_parameter_i32(
+            glow::TEXTURE_2D,
+            glow::TEXTURE_WRAP_T,
+            glow::CLAMP_TO_EDGE as i32,
+        );
+        gl.bind_texture(glow::TEXTURE_2D, None);
+    }
+    Ok(texture)
 }

@@ -11,22 +11,22 @@ use computer_graphics_co2_lab::experiment::{EquipmentId, ExperimentConfig};
 use super::math::Vec3;
 use super::picking::{Collider, SceneCollider};
 
-const GROUND_COLOR: [f32; 4] = [0.13, 0.15, 0.18, 1.0];
+const GROUND_COLOR: [f32; 4] = [0.30, 0.33, 0.37, 1.0];
 const BOTTLE_GLASS_COLOR: [f32; 4] = [0.46, 0.28, 0.10, 1.0];
 const BOTTLE_CAP_COLOR: [f32; 4] = [0.45, 0.35, 0.24, 1.0];
-const BOTTLE_LABEL_COLOR: [f32; 4] = [0.86, 0.82, 0.70, 1.0];
-const FLASK_GLASS_COLOR: [f32; 4] = [0.60, 0.72, 0.76, 0.22];
-const FUNNEL_GLASS_COLOR: [f32; 4] = [0.70, 0.78, 0.82, 0.32];
-const TUBE_GLASS_COLOR: [f32; 4] = [0.73, 0.79, 0.82, 0.32];
-const BEAKER_GLASS_COLOR: [f32; 4] = [0.60, 0.72, 0.76, 0.20];
+const FLASK_GLASS_COLOR: [f32; 4] = [0.48, 0.60, 0.66, 0.20];
+const FUNNEL_GLASS_COLOR: [f32; 4] = [0.58, 0.68, 0.74, 0.28];
+const STOPPER_COLOR: [f32; 4] = [0.10, 0.10, 0.11, 1.0];
+const TUBE_GLASS_COLOR: [f32; 4] = [0.58, 0.68, 0.74, 0.28];
+const BEAKER_GLASS_COLOR: [f32; 4] = [0.48, 0.60, 0.66, 0.18];
 const FLASK_LIQUID_COLOR: [f32; 4] = [0.56, 0.75, 0.82, 0.45];
 const MARBLE_COLOR: [f32; 4] = [0.92, 0.89, 0.82, 1.0];
 const SHADOW_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 0.20];
 
 const CYLINDER_SEGMENTS: u32 = 40;
 const TUBE_SEGMENTS: u32 = 16;
-const SPHERE_STACKS: u32 = 16;
-const SPHERE_SLICES: u32 = 24;
+const GLASS_THICKNESS: f32 = 2.5;
+const FUNNEL_THICKNESS: f32 = 1.2;
 const MAX_POUR_ANGLE_RAD: f32 = 1.9;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -131,6 +131,7 @@ pub(crate) fn build_scene(config: &ExperimentConfig) -> Vec<SceneObjectData> {
     let flask_radius = config.flask_diameter_mm * 0.5;
     add_shadow(&mut objects, flask_base, flask_radius * 1.12);
     add_flask(&mut objects, config);
+    add_stopper(&mut objects, config);
 
     add_funnel(&mut objects, config);
     add_delivery_tube(&mut objects, config);
@@ -291,14 +292,16 @@ pub(crate) fn build_flask_liquid(config: &ExperimentConfig, level_mm: f32) -> Me
     }
     let profile = flask_profile(config);
     let body_height = config.flask_height_mm * 0.68;
-    let mut points = vec![(sample_profile(&profile, base_y).0 * 0.94, base_y)];
-    if top > base_y + body_height + 0.5 {
-        points.push((
-            sample_profile(&profile, base_y + body_height).0 * 0.94,
-            base_y + body_height,
-        ));
+    let bottom = base_y + GLASS_THICKNESS;
+    if top <= bottom + 0.5 {
+        return mesh;
     }
-    points.push((sample_profile(&profile, top).0 * 0.94, top));
+    let inner_radius = |y: f32| (sample_profile(&profile, y).0 - GLASS_THICKNESS).max(0.5);
+    let mut points = vec![(inner_radius(base_y), bottom)];
+    if top > base_y + body_height + 0.5 {
+        points.push((inner_radius(base_y + body_height), base_y + body_height));
+    }
+    points.push((inner_radius(top), top));
 
     let mut mesh = mesh;
     add_lathe(&mut mesh, x, z, &points, 48, false, true);
@@ -307,14 +310,15 @@ pub(crate) fn build_flask_liquid(config: &ExperimentConfig, level_mm: f32) -> Me
 
 pub(crate) fn build_beaker_liquid(config: &ExperimentConfig) -> MeshData {
     let [x, base_y, z] = config.beaker_base_mm;
-    let radius = config.beaker_diameter_mm * 0.5 * 0.96;
+    let radius = (config.beaker_diameter_mm * 0.5 - GLASS_THICKNESS).max(0.5);
     let top = base_y + config.beaker_initial_liquid_y_mm;
+    let bottom = base_y + GLASS_THICKNESS;
     let mut mesh = MeshData::default();
     add_lathe(
         &mut mesh,
         x,
         z,
-        &[(radius, base_y), (radius, top)],
+        &[(radius, bottom), (radius, top)],
         CYLINDER_SEGMENTS,
         false,
         true,
@@ -331,7 +335,6 @@ pub(crate) fn build_bubble_mesh() -> MeshData {
 fn add_bottle(objects: &mut Vec<SceneObjectData>, config: &ExperimentConfig) {
     let base = to_vec3(config.reagent_bottle_base_mm);
     let height = config.reagent_bottle_height_mm;
-    let radius = config.reagent_bottle_diameter_mm * 0.5;
     let profile = bottle_profile(config);
     let mut body = MeshData::default();
     add_lathe(
@@ -359,29 +362,6 @@ fn add_bottle(objects: &mut Vec<SceneObjectData>, config: &ExperimentConfig) {
         layer: Layer::Opaque,
         center: Vec3::new(base.x, base.y + height * 0.965, base.z),
         transform: ObjectTransform::BottleCap,
-    });
-
-    let label_profile = [
-        (radius * 1.01, base.y + height * 0.30),
-        (radius * 1.01, base.y + height * 0.52),
-    ];
-    let mut label = MeshData::default();
-    add_lathe(
-        &mut label,
-        base.x,
-        base.z,
-        &label_profile,
-        CYLINDER_SEGMENTS,
-        false,
-        false,
-    );
-    objects.push(SceneObjectData {
-        id: Some(EquipmentId::ReagentBottle),
-        color: BOTTLE_LABEL_COLOR,
-        mesh: label,
-        layer: Layer::Opaque,
-        center: Vec3::new(base.x, base.y + height * 0.41, base.z),
-        transform: ObjectTransform::Bottle,
     });
 }
 
@@ -461,7 +441,7 @@ fn add_ring(
 fn add_flask(objects: &mut Vec<SceneObjectData>, config: &ExperimentConfig) {
     let base = to_vec3(config.flask_base_mm);
     let height = config.flask_height_mm;
-    let profile = flask_profile(config);
+    let profile = thick_glass_profile(&flask_profile(config), GLASS_THICKNESS);
     let mut glass = MeshData::default();
     add_lathe(
         &mut glass,
@@ -469,7 +449,7 @@ fn add_flask(objects: &mut Vec<SceneObjectData>, config: &ExperimentConfig) {
         base.z,
         &profile,
         CYLINDER_SEGMENTS + 8,
-        true,
+        false,
         false,
     );
     objects.push(SceneObjectData {
@@ -486,15 +466,25 @@ fn add_funnel(objects: &mut Vec<SceneObjectData>, config: &ExperimentConfig) {
     let tip = to_vec3(config.funnel_tip_mm);
     let mouth = to_vec3(config.funnel_mouth_mm);
     let bulb_center = Vec3::new(mouth.x, mouth.y - 16.0, mouth.z);
+    let outer = [
+        (3.2, tip.y),
+        (3.2, 136.0),
+        (6.0, 140.0),
+        (13.0, 146.0),
+        (17.0, 152.0),
+        (18.0, 158.0),
+        (15.0, 164.0),
+        (10.0, 168.0),
+        (14.0, 171.0),
+        (20.0, mouth.y),
+    ];
+    let profile = thick_open_profile(&outer, FUNNEL_THICKNESS);
     let mut glass = MeshData::default();
-    add_cylinder_between(&mut glass, tip, bulb_center, 3.2, TUBE_SEGMENTS, true);
-    add_sphere(&mut glass, bulb_center, 16.0, SPHERE_STACKS, SPHERE_SLICES);
-    let mouth_profile = [(16.0, mouth.y - 4.0), (20.0, mouth.y)];
     add_lathe(
         &mut glass,
         mouth.x,
         mouth.z,
-        &mouth_profile,
+        &profile,
         CYLINDER_SEGMENTS,
         false,
         false,
@@ -512,37 +502,151 @@ fn add_funnel(objects: &mut Vec<SceneObjectData>, config: &ExperimentConfig) {
 fn add_delivery_tube(objects: &mut Vec<SceneObjectData>, config: &ExperimentConfig) {
     let inlet = to_vec3(config.delivery_inlet_mm);
     let outlet = to_vec3(config.delivery_outlet_mm);
-    let bridge_left = Vec3::new(inlet.x, config.delivery_bridge_y_mm, inlet.z);
-    let bridge_right = Vec3::new(outlet.x, config.delivery_bridge_y_mm, outlet.z);
-    let mut glass = MeshData::default();
+    let bridge_y = config.delivery_bridge_y_mm;
+    let bend_radius = 14.0;
+    let tube_radius = 3.0;
 
-    add_cylinder_between(&mut glass, inlet, bridge_left, 3.0, TUBE_SEGMENTS, true);
+    let left_start = Vec3::new(inlet.x, bridge_y - bend_radius, inlet.z);
+    let left_end = Vec3::new(inlet.x + bend_radius, bridge_y, inlet.z);
+    let left_center = Vec3::new(inlet.x + bend_radius, bridge_y - bend_radius, inlet.z);
+    let right_start = Vec3::new(outlet.x - bend_radius, bridge_y, outlet.z);
+    let right_end = Vec3::new(outlet.x, bridge_y - bend_radius, outlet.z);
+    let right_center = Vec3::new(outlet.x - bend_radius, bridge_y - bend_radius, outlet.z);
+
+    let mut glass = MeshData::default();
     add_cylinder_between(
         &mut glass,
-        bridge_left,
-        bridge_right,
-        3.0,
+        inlet,
+        left_start,
+        tube_radius,
         TUBE_SEGMENTS,
         false,
     );
-    add_cylinder_between(&mut glass, bridge_right, outlet, 3.0, TUBE_SEGMENTS, true);
-    for joint in [bridge_left, bridge_right] {
-        add_sphere(&mut glass, joint, 3.5, 10, 14);
-    }
+    add_torus_arc(
+        &mut glass,
+        left_center,
+        bend_radius,
+        tube_radius,
+        std::f32::consts::PI,
+        0.5 * std::f32::consts::PI,
+        12,
+        TUBE_SEGMENTS,
+    );
+    add_cylinder_between(
+        &mut glass,
+        left_end,
+        right_start,
+        tube_radius,
+        TUBE_SEGMENTS,
+        false,
+    );
+    add_torus_arc(
+        &mut glass,
+        right_center,
+        bend_radius,
+        tube_radius,
+        0.5 * std::f32::consts::PI,
+        0.0,
+        12,
+        TUBE_SEGMENTS,
+    );
+    add_cylinder_between(
+        &mut glass,
+        right_end,
+        outlet,
+        tube_radius,
+        TUBE_SEGMENTS,
+        false,
+    );
 
     objects.push(SceneObjectData {
         id: Some(EquipmentId::DeliveryTube),
         color: TUBE_GLASS_COLOR,
         mesh: glass,
         layer: Layer::Glass,
-        center: (bridge_left + bridge_right) * 0.5,
+        center: (left_end + right_end) * 0.5,
         transform: ObjectTransform::Static,
     });
 }
 
+fn add_stopper(objects: &mut Vec<SceneObjectData>, config: &ExperimentConfig) {
+    let base = to_vec3(config.flask_base_mm);
+    let height = config.flask_height_mm;
+    let neck_radius = config.flask_diameter_mm * 0.5 * 0.40;
+    let profile = [
+        (neck_radius * 0.95, base.y + height * 0.88),
+        (neck_radius * 1.05, base.y + height * 0.96),
+        (neck_radius * 1.18, base.y + height * 1.03),
+    ];
+    let mut stopper = MeshData::default();
+    add_lathe(
+        &mut stopper,
+        base.x,
+        base.z,
+        &profile,
+        CYLINDER_SEGMENTS,
+        true,
+        true,
+    );
+    objects.push(SceneObjectData {
+        id: None,
+        color: STOPPER_COLOR,
+        mesh: stopper,
+        layer: Layer::Opaque,
+        center: Vec3::new(base.x, base.y + height * 0.96, base.z),
+        transform: ObjectTransform::Static,
+    });
+}
+
+fn add_torus_arc(
+    mesh: &mut MeshData,
+    center: Vec3,
+    major_radius: f32,
+    tube_radius: f32,
+    start_angle: f32,
+    end_angle: f32,
+    arc_segments: u32,
+    tube_segments: u32,
+) {
+    if arc_segments < 1 || tube_segments < 3 {
+        return;
+    }
+    let radius = Vec3::new(0.0, 0.0, 1.0);
+    for index in 0..arc_segments {
+        let t0 = start_angle + (end_angle - start_angle) * index as f32 / arc_segments as f32;
+        let t1 = start_angle + (end_angle - start_angle) * (index + 1) as f32 / arc_segments as f32;
+        let (sin_0, cos_0) = t0.sin_cos();
+        let (sin_1, cos_1) = t1.sin_cos();
+        let radial_0 = Vec3::new(cos_0, sin_0, 0.0);
+        let radial_1 = Vec3::new(cos_1, sin_1, 0.0);
+        let center_0 = center + radial_0 * major_radius;
+        let center_1 = center + radial_1 * major_radius;
+        for tube_index in 0..tube_segments {
+            let phi_0 = TAU * tube_index as f32 / tube_segments as f32;
+            let phi_1 = TAU * (tube_index + 1) as f32 / tube_segments as f32;
+            let (sin_phi_0, cos_phi_0) = phi_0.sin_cos();
+            let (sin_phi_1, cos_phi_1) = phi_1.sin_cos();
+            let normal_00 = (radial_0 * cos_phi_0 + radius * sin_phi_0).normalize();
+            let normal_01 = (radial_0 * cos_phi_1 + radius * sin_phi_1).normalize();
+            let normal_10 = (radial_1 * cos_phi_0 + radius * sin_phi_0).normalize();
+            let normal_11 = (radial_1 * cos_phi_1 + radius * sin_phi_1).normalize();
+            let point_00 = center_0 + normal_00 * tube_radius;
+            let point_01 = center_0 + normal_01 * tube_radius;
+            let point_10 = center_1 + normal_10 * tube_radius;
+            let point_11 = center_1 + normal_11 * tube_radius;
+            mesh.push_triangle(
+                point_00, normal_00, point_10, normal_10, point_11, normal_11,
+            );
+            mesh.push_triangle(
+                point_00, normal_00, point_11, normal_11, point_01, normal_01,
+            );
+        }
+    }
+}
+
 fn add_beaker(objects: &mut Vec<SceneObjectData>, config: &ExperimentConfig) {
     let base = to_vec3(config.beaker_base_mm);
-    let profile = beaker_profile(config);
+    let profile = thick_glass_profile(&beaker_profile(config), GLASS_THICKNESS);
     let mut glass = MeshData::default();
     add_lathe(
         &mut glass,
@@ -550,7 +654,7 @@ fn add_beaker(objects: &mut Vec<SceneObjectData>, config: &ExperimentConfig) {
         base.z,
         &profile,
         CYLINDER_SEGMENTS,
-        true,
+        false,
         false,
     );
     objects.push(SceneObjectData {
@@ -639,6 +743,39 @@ fn beaker_profile(config: &ExperimentConfig) -> Vec<(f32, f32)> {
         (radius * 1.02, base_y + height * 0.92),
         (radius * 1.05, base_y + height),
     ]
+}
+
+fn thick_glass_profile(outer: &[(f32, f32)], thickness: f32) -> Vec<(f32, f32)> {
+    let base_y = outer[0].1;
+    let inner_bottom = base_y + thickness;
+    let mut profile = Vec::with_capacity(outer.len() * 2 + 2);
+    profile.push((0.0, base_y));
+    profile.extend_from_slice(outer);
+    let (top_radius, top_y) = *outer.last().expect("glass profile has a top");
+    profile.push(((top_radius - thickness).max(0.5), top_y));
+    for &(radius, y) in outer.iter().rev().skip(1) {
+        if y > inner_bottom {
+            profile.push(((radius - thickness).max(0.5), y));
+        }
+    }
+    let inner_bottom_radius = (outer[0].0 - thickness).max(0.5);
+    profile.push((inner_bottom_radius, inner_bottom));
+    profile.push((0.0, inner_bottom));
+    profile
+}
+
+fn thick_open_profile(outer: &[(f32, f32)], thickness: f32) -> Vec<(f32, f32)> {
+    let mut profile = Vec::with_capacity(outer.len() * 2 + 2);
+    profile.extend_from_slice(outer);
+    let (top_radius, top_y) = *outer.last().expect("glass profile has a top");
+    profile.push(((top_radius - thickness).max(0.5), top_y));
+    for &(radius, y) in outer.iter().rev().skip(1) {
+        profile.push(((radius - thickness).max(0.5), y));
+    }
+    let (tip_radius, tip_y) = outer[0];
+    profile.push(((tip_radius - thickness).max(0.5), tip_y));
+    profile.push((tip_radius, tip_y));
+    profile
 }
 
 fn sample_profile(profile: &[(f32, f32)], y: f32) -> (f32, f32) {
