@@ -46,16 +46,24 @@ void main() {
         float rim_specular = pow(max(dot(normal, rim_half), 0.0), 64.0) * u_specular * 0.95;
         float rim_right_specular = pow(max(dot(normal, rim_right_half), 0.0), 64.0) * u_specular * 0.60;
 
+        float medium_key = pow(max(dot(normal, key_half), 0.0), 24.0) * 0.15;
+        float medium_fill = pow(max(dot(normal, fill_half), 0.0), 20.0) * 0.08;
+        float medium_rim = pow(max(dot(normal, rim_half), 0.0), 28.0) * 0.12;
+        float band_reflection = (medium_key + medium_fill + medium_rim) * u_specular;
+
         vec3 environment = mix(
-            vec3(0.20, 0.24, 0.29),
-            vec3(0.68, 0.76, 0.82),
+            vec3(0.24, 0.29, 0.35),
+            vec3(0.82, 0.90, 0.98),
             clamp(normal.y * 0.5 + 0.5, 0.0, 1.0)
         );
+        float edge_reflection = pow(1.0 - facing, 4.0) * u_reflectivity;
 
-        color = u_color.rgb * (0.32 + 0.62 * diffuse + 0.20 * fill_diffuse
-            + 0.32 * rim_diffuse + 0.18 * rim_right_diffuse);
+        color = u_color.rgb * (0.30 + 0.58 * diffuse + 0.18 * fill_diffuse
+            + 0.28 * rim_diffuse + 0.14 * rim_right_diffuse);
         color += vec3(key_specular + fill_specular + rim_specular + rim_right_specular);
+        color += vec3(band_reflection);
         color += environment * u_reflectivity * fresnel;
+        color += vec3(0.62, 0.72, 0.80) * edge_reflection * 0.30;
         color += rim * vec3(0.10, 0.12, 0.14);
         alpha = clamp(alpha + u_alpha_edge * fresnel, 0.0, 1.0);
     }
