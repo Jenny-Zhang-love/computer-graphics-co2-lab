@@ -326,6 +326,42 @@ pub(crate) fn build_beaker_liquid(config: &ExperimentConfig) -> MeshData {
     mesh
 }
 
+pub(crate) fn build_flask_meniscus(config: &ExperimentConfig, level_mm: f32) -> MeshData {
+    let [x, base_y, z] = config.flask_base_mm;
+    let top = level_mm.clamp(base_y + GLASS_THICKNESS, base_y + config.flask_height_mm);
+    let radius = (sample_profile(&flask_profile(config), top).0 - GLASS_THICKNESS).max(1.0);
+    let width = 1.8_f32.min(radius * 0.3);
+    let mut mesh = MeshData::default();
+    add_ring(
+        &mut mesh,
+        x,
+        z,
+        top + 0.15,
+        (radius - width).max(0.5),
+        radius,
+        64,
+    );
+    mesh
+}
+
+pub(crate) fn build_beaker_meniscus(config: &ExperimentConfig) -> MeshData {
+    let [x, base_y, z] = config.beaker_base_mm;
+    let radius = (config.beaker_diameter_mm * 0.5 - GLASS_THICKNESS).max(1.0);
+    let top = base_y + config.beaker_initial_liquid_y_mm;
+    let width = 1.8_f32.min(radius * 0.3);
+    let mut mesh = MeshData::default();
+    add_ring(
+        &mut mesh,
+        x,
+        z,
+        top + 0.15,
+        (radius - width).max(0.5),
+        radius,
+        64,
+    );
+    mesh
+}
+
 pub(crate) fn build_bubble_mesh() -> MeshData {
     let mut mesh = MeshData::default();
     add_sphere(&mut mesh, Vec3::new(0.0, 0.0, 0.0), 1.0, 8, 12);
