@@ -355,6 +355,8 @@ struct Uniforms {
     color: Option<glow::UniformLocation>,
     selected: Option<glow::UniformLocation>,
     unlit: Option<glow::UniformLocation>,
+    shadow_center: Option<glow::UniformLocation>,
+    shadow_radius: Option<glow::UniformLocation>,
     fresnel: Option<glow::UniformLocation>,
     reflectivity: Option<glow::UniformLocation>,
     specular: Option<glow::UniformLocation>,
@@ -442,6 +444,8 @@ impl Renderer {
             color: unsafe { gl.get_uniform_location(program, "u_color") },
             selected: unsafe { gl.get_uniform_location(program, "u_selected") },
             unlit: unsafe { gl.get_uniform_location(program, "u_unlit") },
+            shadow_center: unsafe { gl.get_uniform_location(program, "u_shadow_center") },
+            shadow_radius: unsafe { gl.get_uniform_location(program, "u_shadow_radius") },
             fresnel: unsafe { gl.get_uniform_location(program, "u_fresnel") },
             reflectivity: unsafe { gl.get_uniform_location(program, "u_reflectivity") },
             specular: unsafe { gl.get_uniform_location(program, "u_specular") },
@@ -848,6 +852,7 @@ impl Renderer {
                 ObjectTransform::Bottle => bottle_model,
                 ObjectTransform::BottleCap => cap_model,
                 ObjectTransform::Marble => marble_model,
+                ObjectTransform::Shadow(_) => identity,
             };
             let selected = snapshot.selected_equipment;
 
@@ -869,6 +874,11 @@ impl Renderer {
 
             for index in self.sorted_indices(Layer::Shadow) {
                 let object = &self.objects[index];
+                let is_bottle_shadow = (object.center.x - self.bottle_base.x).abs() < 0.5
+                    && (object.center.z - self.bottle_base.z).abs() < 0.5;
+                if is_bottle_shadow && self.current_pouring {
+                    continue;
+                }
                 self.draw_object(object, identity, selected, true);
             }
             for index in self.sorted_indices(Layer::Liquid) {
@@ -883,6 +893,8 @@ impl Renderer {
                 flask_selected,
                 false,
                 LIQUID_MATERIAL,
+                [0.0, 0.0],
+                0.0,
             );
             let beaker_selected = selected == Some(EquipmentId::LimewaterBeaker);
             self.draw_mesh(
@@ -892,6 +904,8 @@ impl Renderer {
                 beaker_selected,
                 false,
                 LIQUID_MATERIAL,
+                [0.0, 0.0],
+                0.0,
             );
             self.draw_bubbles();
             for index in self.sorted_indices(Layer::Glass) {
@@ -1057,6 +1071,17 @@ impl Renderer {
                 .uniform_1_f32(self.uniforms.specular.as_ref(), material.specular);
             self.gl
                 .uniform_1_f32(self.uniforms.alpha_edge.as_ref(), material.alpha_edge);
+            let (shadow_center, shadow_radius) = match object.transform {
+                ObjectTransform::Shadow(radius) => ([object.center.x, object.center.z], radius),
+                _ => ([0.0, 0.0], 0.0),
+            };
+            self.gl.uniform_2_f32(
+                self.uniforms.shadow_center.as_ref(),
+                shadow_center[0],
+                shadow_center[1],
+            );
+            self.gl
+                .uniform_1_f32(self.uniforms.shadow_radius.as_ref(), shadow_radius);
             object.mesh.draw(&self.gl);
         }
     }
@@ -1069,6 +1094,8 @@ impl Renderer {
         selected: bool,
         unlit: bool,
         material: Material,
+        shadow_center: [f32; 2],
+        shadow_radius: f32,
     ) {
         unsafe {
             self.gl
@@ -1086,6 +1113,13 @@ impl Renderer {
             );
             self.gl
                 .uniform_1_f32(self.uniforms.unlit.as_ref(), if unlit { 1.0 } else { 0.0 });
+            self.gl.uniform_2_f32(
+                self.uniforms.shadow_center.as_ref(),
+                shadow_center[0],
+                shadow_center[1],
+            );
+            self.gl
+                .uniform_1_f32(self.uniforms.shadow_radius.as_ref(), shadow_radius);
             self.gl
                 .uniform_1_f32(self.uniforms.fresnel.as_ref(), material.fresnel);
             self.gl

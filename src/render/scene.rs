@@ -43,6 +43,7 @@ pub(crate) enum ObjectTransform {
     Bottle,
     BottleCap,
     Marble,
+    Shadow(f32),
 }
 
 pub(crate) struct SceneObjectData {
@@ -717,7 +718,7 @@ fn add_shadow(objects: &mut Vec<SceneObjectData>, center: Vec3, radius: f32) {
         mesh,
         layer: Layer::Shadow,
         center,
-        transform: ObjectTransform::Static,
+        transform: ObjectTransform::Shadow(radius),
     });
 }
 

@@ -6,6 +6,8 @@ in vec3 v_world_position;
 uniform vec4 u_color;
 uniform float u_selected;
 uniform float u_unlit;
+uniform vec2 u_shadow_center;
+uniform float u_shadow_radius;
 uniform float u_fresnel;
 uniform float u_reflectivity;
 uniform float u_specular;
@@ -26,6 +28,10 @@ void main() {
 
     if (u_unlit > 0.5) {
         color = u_color.rgb;
+        if (u_shadow_radius > 0.0) {
+            float distance = length(v_world_position.xz - u_shadow_center) / u_shadow_radius;
+            alpha *= 1.0 - smoothstep(0.10, 1.0, distance);
+        }
     } else {
         vec3 light_direction = normalize(vec3(0.35, 0.85, 0.45));
         vec3 fill_direction = normalize(vec3(-0.55, 0.35, 0.55));
