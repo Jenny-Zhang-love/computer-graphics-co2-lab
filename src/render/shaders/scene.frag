@@ -13,6 +13,7 @@ out vec4 frag_color;
 void main() {
     vec3 normal = normalize(v_normal);
     vec3 view_direction = normalize(u_camera_position - v_world_position);
+    float rim = pow(1.0 - abs(dot(normal, view_direction)), 2.0);
     vec3 color;
 
     if (u_unlit > 0.5) {
@@ -22,7 +23,6 @@ void main() {
         float diffuse = abs(dot(normal, light_direction));
         vec3 half_direction = normalize(light_direction + view_direction);
         float specular = pow(max(dot(normal, half_direction), 0.0), 48.0);
-        float rim = pow(1.0 - abs(dot(normal, view_direction)), 2.0);
 
         color = u_color.rgb * (0.36 + 0.64 * diffuse);
         color += vec3(0.18) * specular;
@@ -31,8 +31,8 @@ void main() {
 
     if (u_selected > 0.0) {
         vec3 highlight = vec3(1.0, 0.82, 0.25);
-        color = mix(color, highlight, 0.55 * u_selected);
-        color += 0.25 * u_selected;
+        color = mix(color, highlight, 0.28 * u_selected);
+        color += rim * vec3(0.55, 0.45, 0.15) * u_selected;
     }
 
     frag_color = vec4(color, u_color.a);

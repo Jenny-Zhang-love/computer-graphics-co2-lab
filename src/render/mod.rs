@@ -235,8 +235,10 @@ pub struct Renderer {
     bubble_mesh: GpuMesh,
     bubbles: BubbleSystem,
     config: ExperimentConfig,
-    bottle_pivot: Vec3,
     bottle_mouth: Vec3,
+    funnel_mouth: Vec3,
+    cap_center: Vec3,
+    cap_table_position: Vec3,
     flask_base: Vec3,
     flask_liquid_index: Option<usize>,
     beaker_liquid_index: Option<usize>,
@@ -380,15 +382,25 @@ impl Renderer {
             bubble_mesh,
             bubbles: BubbleSystem::new(),
             config: config.clone(),
-            bottle_pivot: Vec3::new(
-                config.reagent_bottle_base_mm[0],
-                config.reagent_bottle_base_mm[1],
-                config.reagent_bottle_base_mm[2],
-            ),
             bottle_mouth: Vec3::new(
                 config.reagent_bottle_base_mm[0],
                 config.reagent_bottle_base_mm[1] + config.reagent_bottle_height_mm,
                 config.reagent_bottle_base_mm[2],
+            ),
+            funnel_mouth: Vec3::new(
+                config.funnel_mouth_mm[0],
+                config.funnel_mouth_mm[1],
+                config.funnel_mouth_mm[2],
+            ),
+            cap_center: Vec3::new(
+                config.reagent_bottle_base_mm[0],
+                config.reagent_bottle_base_mm[1] + config.reagent_bottle_height_mm * 0.965,
+                config.reagent_bottle_base_mm[2],
+            ),
+            cap_table_position: Vec3::new(
+                config.reagent_bottle_base_mm[0] + 40.0,
+                11.0,
+                config.reagent_bottle_base_mm[2] + 20.0,
             ),
             flask_base: Vec3::new(
                 config.flask_base_mm[0],
@@ -459,12 +471,19 @@ impl Renderer {
                 .uniform_3_f32(self.uniforms.camera_position.as_ref(), eye.x, eye.y, eye.z);
 
             let identity = Mat4::identity().to_array();
-            let bottle_model = Mat4::translation(self.bottle_pivot)
-                .multiply(Mat4::rotation_z(scene::bottle_pour_angle(
-                    snapshot.pour_progress,
-                )))
-                .multiply(Mat4::translation(-self.bottle_pivot))
-                .to_array();
+            let pouring = snapshot.stage == ExperimentStage::Pouring;
+            let bottle_progress = if pouring { snapshot.pour_progress } else { 0.0 };
+            let bottle_model =
+                scene::bottle_pour_transform(bottle_progress, self.bottle_mouth, self.funnel_mouth)
+                    .to_array();
+            let cap_model = if pouring && snapshot.pour_progress > 0.05 {
+                Mat4::translation(self.cap_table_position)
+                    .multiply(Mat4::rotation_x(std::f32::consts::FRAC_PI_2))
+                    .multiply(Mat4::translation(-self.cap_center))
+                    .to_array()
+            } else {
+                bottle_model
+            };
             let marble_model = Mat4::translation(self.flask_base)
                 .multiply(Mat4::scale(scene::marble_scale(snapshot.reaction_progress)))
                 .multiply(Mat4::translation(-self.flask_base))
@@ -472,6 +491,7 @@ impl Renderer {
             let model_for = |transform| match transform {
                 ObjectTransform::Static => identity,
                 ObjectTransform::Bottle => bottle_model,
+                ObjectTransform::BottleCap => cap_model,
                 ObjectTransform::Marble => marble_model,
             };
             let selected = snapshot.selected_equipment;
@@ -562,11 +582,13 @@ impl Renderer {
         if snapshot.stage == ExperimentStage::AwaitReagent {
             self.particles.reset();
         } else {
-            let bottle_model = Mat4::translation(self.bottle_pivot)
-                .multiply(Mat4::rotation_z(scene::bottle_pour_angle(
-                    snapshot.pour_progress,
-                )))
-                .multiply(Mat4::translation(-self.bottle_pivot));
+            let bottle_progress = if snapshot.stage == ExperimentStage::Pouring {
+                snapshot.pour_progress
+            } else {
+                0.0
+            };
+            let bottle_model =
+                scene::bottle_pour_transform(bottle_progress, self.bottle_mouth, self.funnel_mouth);
             let mouth = bottle_model.transform_point(self.bottle_mouth);
             let rate = if snapshot.stage == ExperimentStage::Pouring {
                 DEFAULT_RATE_PER_SECOND
@@ -576,7 +598,7 @@ impl Renderer {
             self.particles.step(ParticleInput {
                 dt: Duration::from_secs_f32(dt.max(0.0)),
                 emission_position: [mouth[0], mouth[1], mouth[2]],
-                direction: [0.35, -0.94, 0.0],
+                direction: [0.0, -1.0, 0.0],
                 rate_per_second: rate,
             });
         }

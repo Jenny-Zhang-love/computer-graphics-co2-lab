@@ -13,13 +13,13 @@ use super::picking::{Collider, SceneCollider};
 
 const GROUND_COLOR: [f32; 4] = [0.13, 0.15, 0.18, 1.0];
 const BOTTLE_GLASS_COLOR: [f32; 4] = [0.46, 0.28, 0.10, 1.0];
-const BOTTLE_CAP_COLOR: [f32; 4] = [0.13, 0.11, 0.10, 1.0];
+const BOTTLE_CAP_COLOR: [f32; 4] = [0.24, 0.19, 0.15, 1.0];
 const BOTTLE_LABEL_COLOR: [f32; 4] = [0.86, 0.82, 0.70, 1.0];
-const FLASK_GLASS_COLOR: [f32; 4] = [0.55, 0.72, 0.80, 0.24];
-const FUNNEL_GLASS_COLOR: [f32; 4] = [0.68, 0.80, 0.86, 0.36];
-const TUBE_GLASS_COLOR: [f32; 4] = [0.72, 0.78, 0.82, 0.36];
-const BEAKER_GLASS_COLOR: [f32; 4] = [0.55, 0.72, 0.80, 0.22];
-const FLASK_LIQUID_COLOR: [f32; 4] = [0.50, 0.78, 0.90, 0.50];
+const FLASK_GLASS_COLOR: [f32; 4] = [0.60, 0.72, 0.76, 0.22];
+const FUNNEL_GLASS_COLOR: [f32; 4] = [0.70, 0.78, 0.82, 0.32];
+const TUBE_GLASS_COLOR: [f32; 4] = [0.73, 0.79, 0.82, 0.32];
+const BEAKER_GLASS_COLOR: [f32; 4] = [0.60, 0.72, 0.76, 0.20];
+const FLASK_LIQUID_COLOR: [f32; 4] = [0.56, 0.75, 0.82, 0.45];
 const MARBLE_COLOR: [f32; 4] = [0.92, 0.89, 0.82, 1.0];
 const SHADOW_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 0.20];
 
@@ -27,7 +27,7 @@ const CYLINDER_SEGMENTS: u32 = 40;
 const TUBE_SEGMENTS: u32 = 16;
 const SPHERE_STACKS: u32 = 16;
 const SPHERE_SLICES: u32 = 24;
-const MAX_POUR_ANGLE_RAD: f32 = 0.95;
+const MAX_POUR_ANGLE_RAD: f32 = 2.1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Layer {
@@ -41,6 +41,7 @@ pub(crate) enum Layer {
 pub(crate) enum ObjectTransform {
     Static,
     Bottle,
+    BottleCap,
     Marble,
 }
 
@@ -74,8 +75,8 @@ impl MeshData {
 
 pub(crate) fn limewater_color(turbidity: f32) -> [f32; 4] {
     let t = turbidity.clamp(0.0, 1.0);
-    let clear = [0.58, 0.78, 0.86, 0.36];
-    let milky = [0.90, 0.92, 0.88, 0.75];
+    let clear = [0.62, 0.78, 0.82, 0.32];
+    let milky = [0.90, 0.92, 0.88, 0.72];
     [
         clear[0] + (milky[0] - clear[0]) * t,
         clear[1] + (milky[1] - clear[1]) * t,
@@ -90,6 +91,20 @@ pub(crate) fn bottle_pour_angle(pour_progress: f32) -> f32 {
 
 pub(crate) fn marble_scale(reaction_progress: f32) -> f32 {
     1.0 - 0.82 * reaction_progress.clamp(0.0, 1.0)
+}
+
+/// Moves and tilts the bottle so its mouth reaches a point above the funnel.
+/// At progress 0 the bottle is exactly at its table position.
+pub(crate) fn bottle_pour_transform(
+    pour_progress: f32,
+    bottle_mouth: Vec3,
+    funnel_mouth: Vec3,
+) -> super::math::Mat4 {
+    let progress = pour_progress.clamp(0.0, 1.0);
+    let mouth_target = bottle_mouth + (funnel_mouth - bottle_mouth) * progress;
+    super::math::Mat4::translation(mouth_target)
+        .multiply(super::math::Mat4::rotation_z(bottle_pour_angle(progress)))
+        .multiply(super::math::Mat4::translation(-bottle_mouth))
 }
 
 /// Builds the tabletop, glassware, liquids, marble and contact shadows.
@@ -358,7 +373,7 @@ fn add_bottle(objects: &mut Vec<SceneObjectData>, config: &ExperimentConfig) {
         mesh: cap,
         layer: Layer::Opaque,
         center: Vec3::new(base.x, base.y + height * 0.97, base.z),
-        transform: ObjectTransform::Bottle,
+        transform: ObjectTransform::BottleCap,
     });
 
     let label_profile = [
@@ -901,6 +916,23 @@ mod tests {
         assert!(bottle_pour_angle(1.0) < 0.0);
         assert!((marble_scale(0.0) - 1.0).abs() < 1e-6);
         assert!(marble_scale(1.0) < 0.3);
+    }
+
+    #[test]
+    fn bottle_mouth_moves_to_the_funnel_while_pouring() {
+        let config = ExperimentConfig::default();
+        let mouth = to_vec3(config.reagent_bottle_base_mm)
+            + Vec3::new(0.0, config.reagent_bottle_height_mm, 0.0);
+        let funnel = to_vec3(config.funnel_mouth_mm);
+
+        let start = bottle_pour_transform(0.0, mouth, funnel).transform_point(mouth);
+        assert!((start[0] - mouth.x).abs() < 1e-4);
+        assert!((start[1] - mouth.y).abs() < 1e-4);
+
+        let end = bottle_pour_transform(1.0, mouth, funnel).transform_point(mouth);
+        assert!((end[0] - funnel.x).abs() < 1e-4);
+        assert!((end[1] - funnel.y).abs() < 1e-4);
+        assert!((end[2] - funnel.z).abs() < 1e-4);
     }
 
     #[test]
