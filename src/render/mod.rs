@@ -505,7 +505,11 @@ impl Renderer {
                 if object.layer != Layer::Opaque {
                     continue;
                 }
-                self.draw_object(object, model_for(object.transform), selected, false);
+                let detached_cap = matches!(object.transform, ObjectTransform::BottleCap)
+                    && pouring
+                    && snapshot.pour_progress > 0.05;
+                let object_selected = if detached_cap { None } else { selected };
+                self.draw_object(object, model_for(object.transform), object_selected, false);
             }
 
             self.gl.enable(glow::BLEND);

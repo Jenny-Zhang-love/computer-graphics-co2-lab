@@ -353,7 +353,7 @@ fn add_bottle(objects: &mut Vec<SceneObjectData>, config: &ExperimentConfig) {
     });
 
     objects.push(SceneObjectData {
-        id: None,
+        id: Some(EquipmentId::ReagentBottle),
         color: BOTTLE_CAP_COLOR,
         mesh: build_cap(config),
         layer: Layer::Opaque,
