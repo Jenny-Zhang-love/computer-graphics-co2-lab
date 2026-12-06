@@ -200,7 +200,6 @@ impl Mat4 {
         array
     }
 
-    #[cfg(test)]
     pub fn transform_point(self, point: Vec3) -> [f32; 4] {
         let mut result = [0.0; 4];
         for row in 0..4 {
