@@ -694,6 +694,7 @@ fn add_beaker(objects: &mut Vec<SceneObjectData>, config: &ExperimentConfig) {
         false,
         false,
     );
+    add_beaker_spout(&mut glass, config);
     objects.push(SceneObjectData {
         id: Some(EquipmentId::LimewaterBeaker),
         color: BEAKER_GLASS_COLOR,
@@ -702,6 +703,32 @@ fn add_beaker(objects: &mut Vec<SceneObjectData>, config: &ExperimentConfig) {
         center: Vec3::new(base.x, base.y + config.beaker_height_mm * 0.5, base.z),
         transform: ObjectTransform::Static,
     });
+}
+
+fn add_beaker_spout(mesh: &mut MeshData, config: &ExperimentConfig) {
+    let [x, base_y, z] = config.beaker_base_mm;
+    let radius = config.beaker_diameter_mm * 0.5 * 1.05;
+    let top = base_y + config.beaker_height_mm;
+    let start = -0.30_f32;
+    let end = 0.30_f32;
+    let segments = 10_u32;
+    let outer_radius = radius + 6.0;
+    let end_cos = end.cos();
+    for index in 0..segments {
+        let t0 = start + (end - start) * index as f32 / segments as f32;
+        let t1 = start + (end - start) * (index + 1) as f32 / segments as f32;
+        let (sin0, cos0) = t0.sin_cos();
+        let (sin1, cos1) = t1.sin_cos();
+        let inner0 = Vec3::new(x + radius * sin0, top + 0.1, z + radius * cos0);
+        let inner1 = Vec3::new(x + radius * sin1, top + 0.1, z + radius * cos1);
+        let dip0 = -1.0 - 2.0 * ((cos0 - end_cos) / (1.0 - end_cos)).clamp(0.0, 1.0);
+        let dip1 = -1.0 - 2.0 * ((cos1 - end_cos) / (1.0 - end_cos)).clamp(0.0, 1.0);
+        let outer0 = Vec3::new(x + outer_radius * sin0, top + dip0, z + outer_radius * cos0);
+        let outer1 = Vec3::new(x + outer_radius * sin1, top + dip1, z + outer_radius * cos1);
+        let normal = cross(outer0 - inner0, outer1 - inner0).normalize();
+        mesh.push_triangle(inner0, normal, outer0, normal, outer1, normal);
+        mesh.push_triangle(inner0, normal, outer1, normal, inner1, normal);
+    }
 }
 
 fn add_shadow(objects: &mut Vec<SceneObjectData>, center: Vec3, radius: f32) {
@@ -978,17 +1005,96 @@ fn add_disc(mesh: &mut MeshData, center: Vec3, radius: f32, segments: u32) {
 fn build_marble(config: &ExperimentConfig) -> MeshData {
     let [x, base_y, z] = config.flask_base_mm;
     let chunks = [
-        (Vec3::new(x - 10.0, base_y + 5.0, z + 6.0), 5.0),
-        (Vec3::new(x + 9.0, base_y + 4.0, z - 7.0), 4.5),
-        (Vec3::new(x, base_y + 6.0, z), 6.0),
-        (Vec3::new(x - 5.0, base_y + 3.0, z - 10.0), 3.5),
-        (Vec3::new(x + 12.0, base_y + 4.0, z + 10.0), 4.0),
+        (Vec3::new(x - 10.0, base_y + 5.0, z + 6.0), 5.0, 1),
+        (Vec3::new(x + 9.0, base_y + 4.0, z - 7.0), 4.5, 2),
+        (Vec3::new(x, base_y + 6.0, z), 6.0, 3),
+        (Vec3::new(x - 5.0, base_y + 3.0, z - 10.0), 3.5, 4),
+        (Vec3::new(x + 12.0, base_y + 4.0, z + 10.0), 4.0, 5),
     ];
     let mut mesh = MeshData::default();
-    for (center, radius) in chunks {
-        add_sphere(&mut mesh, center, radius, 8, 12);
+    for (center, radius, seed) in chunks {
+        add_marble_chunk(&mut mesh, center, radius, seed);
     }
     mesh
+}
+
+fn marble_noise(seed: u32, index: u32) -> f32 {
+    let mut value = seed
+        .wrapping_mul(747796405)
+        .wrapping_add(index.wrapping_mul(2891336453));
+    value ^= value >> 16;
+    value = value.wrapping_mul(2246822519);
+    value ^= value >> 13;
+    (value & 0xffff) as f32 / 65535.0
+}
+
+fn cross(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3::new(
+        a.y * b.z - a.z * b.y,
+        a.z * b.x - a.x * b.z,
+        a.x * b.y - a.y * b.x,
+    )
+}
+
+fn add_marble_chunk(mesh: &mut MeshData, center: Vec3, radius: f32, seed: u32) {
+    let t = (1.0 + 5.0_f32.sqrt()) * 0.5;
+    let base = [
+        Vec3::new(-1.0, t, 0.0),
+        Vec3::new(1.0, t, 0.0),
+        Vec3::new(-1.0, -t, 0.0),
+        Vec3::new(1.0, -t, 0.0),
+        Vec3::new(0.0, -1.0, t),
+        Vec3::new(0.0, 1.0, t),
+        Vec3::new(0.0, -1.0, -t),
+        Vec3::new(0.0, 1.0, -t),
+        Vec3::new(t, 0.0, -1.0),
+        Vec3::new(t, 0.0, 1.0),
+        Vec3::new(-t, 0.0, -1.0),
+        Vec3::new(-t, 0.0, 1.0),
+    ];
+    let faces = [
+        (0, 11, 5),
+        (0, 5, 1),
+        (0, 1, 7),
+        (0, 7, 10),
+        (0, 10, 11),
+        (1, 5, 9),
+        (5, 11, 4),
+        (11, 10, 2),
+        (10, 7, 6),
+        (7, 1, 8),
+        (3, 9, 4),
+        (3, 4, 2),
+        (3, 2, 6),
+        (3, 6, 8),
+        (3, 8, 9),
+        (4, 9, 5),
+        (2, 4, 11),
+        (6, 2, 10),
+        (8, 6, 7),
+        (9, 8, 1),
+    ];
+    let rotation = marble_noise(seed, 99) * TAU;
+    let (sin_rotation, cos_rotation) = rotation.sin_cos();
+    let mut vertices = [Vec3::new(0.0, 0.0, 0.0); 12];
+    for (index, vertex) in base.iter().enumerate() {
+        let unit = vertex.normalize();
+        let perturb = 0.82 + 0.32 * marble_noise(seed, index as u32);
+        let x = unit.x * cos_rotation - unit.z * sin_rotation;
+        let z = unit.x * sin_rotation + unit.z * cos_rotation;
+        vertices[index] = Vec3::new(
+            x * radius * perturb,
+            unit.y * radius * perturb * 0.82,
+            z * radius * perturb,
+        );
+    }
+    for (a, b, c) in faces {
+        let point_a = center + vertices[a];
+        let point_b = center + vertices[b];
+        let point_c = center + vertices[c];
+        let normal = cross(point_b - point_a, point_c - point_a).normalize();
+        mesh.push_triangle(point_a, normal, point_b, normal, point_c, normal);
+    }
 }
 
 fn add_sphere(mesh: &mut MeshData, center: Vec3, radius: f32, stacks: u32, slices: u32) {
