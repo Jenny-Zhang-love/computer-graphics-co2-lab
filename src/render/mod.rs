@@ -949,7 +949,17 @@ impl Renderer {
     fn update_dynamic(&mut self, snapshot: &ExperimentSnapshot, dt: f32) {
         let pouring = snapshot.stage == ExperimentStage::Pouring;
         let bottle_progress = if pouring { snapshot.pour_progress } else { 0.0 };
-        let pour_target = self.funnel_mouth + Vec3::new(12.0, 12.0, 0.0);
+        let full_angle = scene::bottle_pour_angle(1.0);
+        let (sin_angle, cos_angle) = full_angle.sin_cos();
+        let bottle_up = Vec3::new(-sin_angle, cos_angle, 0.0);
+        let gravity = Vec3::new(0.0, -1.0, 0.0);
+        let lip_direction = gravity - bottle_up * gravity.dot(bottle_up);
+        let lip_offset = if lip_direction.length() > 1e-4 {
+            lip_direction.normalize() * 9.0
+        } else {
+            Vec3::new(0.0, 0.0, 0.0)
+        };
+        let pour_target = self.funnel_mouth + Vec3::new(0.0, 8.0, 0.0) - lip_offset;
         self.current_bottle_transform =
             scene::bottle_pour_transform(bottle_progress, self.bottle_mouth, pour_target);
         self.current_pouring = pouring;
@@ -984,6 +994,19 @@ impl Renderer {
             let mouth = self
                 .current_bottle_transform
                 .transform_point(self.bottle_mouth);
+            let above_mouth = self
+                .current_bottle_transform
+                .transform_point(self.bottle_mouth - Vec3::new(0.0, 1.0, 0.0));
+            let mouth = Vec3::new(mouth[0], mouth[1], mouth[2]);
+            let above_mouth = Vec3::new(above_mouth[0], above_mouth[1], above_mouth[2]);
+            let bottle_up = (mouth - above_mouth).normalize();
+            let gravity = Vec3::new(0.0, -1.0, 0.0);
+            let lip_direction = gravity - bottle_up * gravity.dot(bottle_up);
+            let lip = if lip_direction.length() > 1e-4 {
+                mouth + lip_direction.normalize() * 9.0
+            } else {
+                mouth
+            };
             let rate = if pouring {
                 DEFAULT_RATE_PER_SECOND
             } else {
@@ -991,7 +1014,7 @@ impl Renderer {
             };
             self.particles.step(ParticleInput {
                 dt: Duration::from_secs_f32(dt.max(0.0)),
-                emission_position: [mouth[0], mouth[1], mouth[2]],
+                emission_position: [lip.x, lip.y, lip.z],
                 direction: [0.0, -1.0, 0.0],
                 rate_per_second: rate,
             });
