@@ -363,6 +363,7 @@ struct Uniforms {
     alpha_edge: Option<glow::UniformLocation>,
     camera_position: Option<glow::UniformLocation>,
     beaker_glass: Option<glow::UniformLocation>,
+    flask_glass: Option<glow::UniformLocation>,
     beaker_center: Option<glow::UniformLocation>,
     camera_right: Option<glow::UniformLocation>,
     camera_up: Option<glow::UniformLocation>,
@@ -459,6 +460,7 @@ impl Renderer {
             alpha_edge: unsafe { gl.get_uniform_location(program, "u_alpha_edge") },
             camera_position: unsafe { gl.get_uniform_location(program, "u_camera_position") },
             beaker_glass: unsafe { gl.get_uniform_location(program, "u_beaker_glass") },
+            flask_glass: unsafe { gl.get_uniform_location(program, "u_flask_glass") },
             beaker_center: unsafe { gl.get_uniform_location(program, "u_beaker_center") },
             camera_right: unsafe { gl.get_uniform_location(program, "u_camera_right") },
             camera_up: unsafe { gl.get_uniform_location(program, "u_camera_up") },
@@ -1198,7 +1200,15 @@ impl Renderer {
             );
             self.gl
                 .uniform_1_f32(self.uniforms.shadow_radius.as_ref(), shadow_radius);
+            let flask_glass =
+                object.layer == Layer::Glass && object.id == Some(EquipmentId::ReactionFlask);
+            if flask_glass {
+                self.gl.uniform_1_i32(self.uniforms.flask_glass.as_ref(), 1);
+            }
             object.mesh.draw(&self.gl);
+            if flask_glass {
+                self.gl.uniform_1_i32(self.uniforms.flask_glass.as_ref(), 0);
+            }
         }
     }
 
