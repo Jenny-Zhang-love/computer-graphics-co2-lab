@@ -14,7 +14,7 @@ use super::picking::{Collider, SceneCollider};
 const GROUND_COLOR: [f32; 4] = [0.30, 0.33, 0.37, 1.0];
 const BOTTLE_GLASS_COLOR: [f32; 4] = [0.46, 0.28, 0.10, 1.0];
 const BOTTLE_CAP_COLOR: [f32; 4] = [0.45, 0.35, 0.24, 1.0];
-const FLASK_GLASS_COLOR: [f32; 4] = [0.57, 0.60, 0.62, 0.055];
+const FLASK_GLASS_COLOR: [f32; 4] = [0.56, 0.65, 0.70, 0.012];
 const FUNNEL_GLASS_COLOR: [f32; 4] = [0.60, 0.63, 0.65, 0.09];
 const STOPPER_COLOR: [f32; 4] = [0.10, 0.10, 0.11, 1.0];
 const TUBE_GLASS_COLOR: [f32; 4] = [0.60, 0.63, 0.65, 0.10];
@@ -24,6 +24,7 @@ const MARBLE_COLOR: [f32; 4] = [0.92, 0.89, 0.82, 1.0];
 const SHADOW_COLOR: [f32; 4] = [0.0, 0.0, 0.0, 0.20];
 
 const CYLINDER_SEGMENTS: u32 = 40;
+const GLASS_BODY_SEGMENTS: u32 = 72;
 const TUBE_SEGMENTS: u32 = 16;
 const GLASS_THICKNESS: f32 = 2.5;
 const FUNNEL_THICKNESS: f32 = 1.2;
@@ -485,7 +486,7 @@ fn add_flask(objects: &mut Vec<SceneObjectData>, config: &ExperimentConfig) {
         base.x,
         base.z,
         &profile,
-        CYLINDER_SEGMENTS + 8,
+        GLASS_BODY_SEGMENTS,
         false,
         false,
     );
@@ -690,7 +691,7 @@ fn add_beaker(objects: &mut Vec<SceneObjectData>, config: &ExperimentConfig) {
         base.x,
         base.z,
         &profile,
-        CYLINDER_SEGMENTS,
+        GLASS_BODY_SEGMENTS,
         false,
         false,
     );
@@ -801,11 +802,14 @@ fn beaker_profile(config: &ExperimentConfig) -> Vec<(f32, f32)> {
     let [_, base_y, _] = config.beaker_base_mm;
     let radius = config.beaker_diameter_mm * 0.5;
     let height = config.beaker_height_mm;
+    let bevel = (radius * 0.04).min(height * 0.018);
     vec![
-        (radius, base_y),
+        (radius - bevel, base_y),
+        (radius, base_y + bevel),
         (radius, base_y + height * 0.78),
         (radius * 1.02, base_y + height * 0.92),
-        (radius * 1.05, base_y + height),
+        (radius * 1.05, base_y + height - bevel),
+        (radius * 1.05 - bevel * 0.65, base_y + height),
     ]
 }
 
@@ -822,7 +826,7 @@ fn thick_glass_profile(outer: &[(f32, f32)], thickness: f32) -> Vec<(f32, f32)> 
             profile.push(((radius - thickness).max(0.5), y));
         }
     }
-    let inner_bottom_radius = (outer[0].0 - thickness).max(0.5);
+    let inner_bottom_radius = (sample_profile(outer, inner_bottom).0 - thickness).max(0.5);
     profile.push((inner_bottom_radius, inner_bottom));
     profile.push((0.0, inner_bottom));
     profile
