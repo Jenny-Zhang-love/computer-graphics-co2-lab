@@ -6,6 +6,7 @@
 //! clicked pixel and the visible object stay in sync after orbiting, zooming
 //! or resizing.
 
+#[cfg(test)]
 pub(crate) mod demo;
 
 mod bubbles;
@@ -13,6 +14,7 @@ mod camera;
 mod math;
 mod picking;
 mod scene;
+pub(crate) mod sidebar;
 
 use std::ffi::c_void;
 use std::fmt;
@@ -372,6 +374,7 @@ struct Uniforms {
 
 pub struct Renderer {
     gl: glow::Context,
+    sidebar: sidebar::Sidebar,
     program: glow::Program,
     uniforms: Uniforms,
     particle_program: glow::Program,
@@ -715,8 +718,10 @@ impl Renderer {
             }
         }
 
+        let sidebar = unsafe { sidebar::Sidebar::new(&gl) }?;
         Ok(Self {
             gl,
+            sidebar,
             program,
             uniforms,
             particle_program,
@@ -793,6 +798,24 @@ impl Renderer {
         unsafe {
             self.gl
                 .viewport(0, 0, framebuffer.0.max(1), framebuffer.1.max(1));
+        }
+    }
+
+    pub fn reset_effects(&mut self) {
+        self.particles.reset();
+        self.bubbles.reset();
+    }
+
+    pub fn draw_sidebar(
+        &self,
+        snapshot: &ExperimentSnapshot,
+        window: (i32, i32),
+        framebuffer: (i32, i32),
+        cursor: (f64, f64),
+    ) {
+        unsafe {
+            self.sidebar
+                .draw(&self.gl, snapshot, window, framebuffer, cursor);
         }
     }
 
@@ -1313,6 +1336,7 @@ impl Drop for Renderer {
             }
             self.gl.delete_program(self.label_program);
             self.label_mesh.dispose(&self.gl);
+            self.sidebar.dispose(&self.gl);
             self.gl.delete_program(self.particle_program);
             self.gl.delete_program(self.program);
             for object in &self.objects {
