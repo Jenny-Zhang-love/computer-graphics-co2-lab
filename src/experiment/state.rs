@@ -96,7 +96,7 @@ impl Experiment {
         let final_y = config.flask_liquid_y_mm(final_ml);
         // 先检查容量；无有效液位时不继续做液封判断。
         let capacity_ok = config.pour_volume_ml.is_finite()
-            && config.pour_volume_ml >= 0.0
+            && config.pour_volume_ml > 0.0
             && config.pour_volume_ml <= config.flask_capacity_ml / 3.0
             && config.pour_volume_ml <= config.reagent_available_ml
             && final_y.is_some_and(|y| y < config.delivery_inlet_mm[1]);
